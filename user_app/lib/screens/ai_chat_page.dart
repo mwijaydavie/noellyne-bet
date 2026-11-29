@@ -10,6 +10,7 @@ import '../services/noellyne_ai_service.dart';
 import '../services/noellyne_auth_service.dart';
 import 'daily_picks_page.dart';
 import 'home_page.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Noellyne AI — a real chat view over the n8n betting brain, with an offline
 /// fallback so it never looks broken when the webhook isn't wired yet.
@@ -48,9 +49,43 @@ class _AiChatPageState extends State<AiChatPage> {
         fromUser: false,
       );
 
+  StreamSubscription<AuthState>? _authChanges;
+  String? _sessionUserId;
+
+  /// A sign-out or account switch wipes the transcript (memory **and** the
+  /// per-user local cache) before another account can read it.
+  void _bindSession() {
+    try {
+      final auth = Supabase.instance.client.auth;
+      _sessionUserId = auth.currentSession?.user.id;
+      _authChanges = auth.onAuthStateChange.listen((state) async {
+        final next = state.event == AuthChangeEvent.signedOut
+            ? null
+            : Supabase.instance.client.auth.currentSession?.user.id;
+        if (next == _sessionUserId) return;
+        _sessionUserId = next;
+        await _service.clearHistory();
+        NoellyneAiService.resetSession();
+        if (!mounted) return;
+        _typer?.cancel();
+        setState(() {
+          _messages
+            ..clear()
+            ..add(_welcomeMessage());
+          _sending = false;
+          _typingIndex = -1;
+          _typingChars = 0;
+        });
+      });
+    } catch (_) {
+      // Supabase disabled: nothing private is persisted.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _bindSession();
     _messages.add(_welcomeMessage());
     unawaited(_restoreAndInit());
   }
@@ -139,6 +174,8 @@ class _AiChatPageState extends State<AiChatPage> {
 
   @override
   void dispose() {
+    _authChanges?.cancel();
+    _messages.clear();
     _typer?.cancel();
     _controller.dispose();
     _scroll.dispose();

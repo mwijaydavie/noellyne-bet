@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
+import '../services/admin_session_guard.dart';
 import '../admin_update_service.dart';
 import '../widgets/theme_mode_button.dart';
 import '../widgets/admin_version_dialog.dart';
@@ -137,7 +138,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 AdminWebSourceCache.clear();
                 TvScheduleService.invalidateShared();
               }
-              await Supabase.instance.client.auth.signOut();
+              await AdminSessionGuard.signOut();
               // The old private widget tree is destroyed by AuthGate on
               // sign-out; clear the session-scoped tab registry as well.
               if (mounted) setState(() {

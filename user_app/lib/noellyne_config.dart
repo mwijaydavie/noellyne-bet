@@ -70,6 +70,17 @@ class NoellyneConfig {
   /// n8n webhook that powers the in-app Noellyne AI chat. All LLM API keys
   /// (Groq, Gemini, OpenRouter) stay strictly server-side on n8n — zero API
   /// secrets are bundled into the app.
+  /// Server-owned Noellyne AI chat (Supabase Edge Function `ai-chat`).
+  ///
+  /// The prompt, the caller's role, their memory and the picks are assembled
+  /// server-side; the app only sends the message plus its own JWT. When this
+  /// endpoint is unreachable the app falls back to [aiChatWebhook].
+  static const aiChatEndpoint = String.fromEnvironment(
+    'AI_CHAT_ENDPOINT',
+    defaultValue:
+        'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/ai-chat',
+  );
+
   static const aiChatWebhook = String.fromEnvironment(
     'AI_CHAT_WEBHOOK',
     defaultValue: 'https://mwijay.duckdns.org/webhook/noellyne-ai-chat',

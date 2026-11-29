@@ -38,7 +38,10 @@ class AdminWebSourceCache {
   static final Map<String, AdminSourceUiState> _ui = {};
 
   static void bindUser(String? userId) {
-    if (!kIsWeb || _userId == userId) return;
+    // Clearing must happen on every platform: on Android the cache is inert,
+    // but the bound identity still gates later reads and must not survive a
+    // logout.
+    if (_userId == userId) return;
     clear();
     _userId = userId;
   }

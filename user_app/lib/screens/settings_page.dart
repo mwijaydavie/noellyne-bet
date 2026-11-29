@@ -13,6 +13,7 @@ import '../services/noellyne_auth_service.dart';
 import '../services/noellyne_push_service.dart';
 import '../widgets/theme_mode_button.dart';
 import 'reminders_page.dart';
+import '../session_storage.dart';
 
 /// Dedicated settings screen: profile, reminders, notifications, pinned teams,
 /// appearance, updates and data hygiene. No legacy branding anywhere.
@@ -172,6 +173,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ChannelLibrary.instance.favorites.clear();
     ChannelLibrary.instance.recent.clear();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(SessionStorage.key('channel_favorites_v1'));
+    await prefs.remove(SessionStorage.key('channel_recent_v1'));
     await prefs.remove('nca_channel_favorites_v1');
     await prefs.remove('nca_channel_recent_v1');
     await prefs.remove('noellyne_daily_picks_board_v1');
