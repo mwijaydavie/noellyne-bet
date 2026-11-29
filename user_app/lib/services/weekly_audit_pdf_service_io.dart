@@ -302,6 +302,22 @@ Future<Uint8List> _buildDocumentBytes({
               _ledgerRow(ledgerPicks[i], shaded: i.isOdd),
           ],
         ),
+        pw.SizedBox(height: 12),
+        pw.Container(
+          width: double.infinity,
+          padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: pw.BoxDecoration(
+            color: _surface,
+            borderRadius: pw.BorderRadius.circular(6),
+            border: pw.Border.all(color: _border, width: 0.6),
+          ),
+          child: pw.Text(
+            _safe(
+              'Methodology Note (29 Nov 2026): Football Overs were paused from published picks on 29 Nov due to a model formula bug (overstated totals probabilities), not match results.',
+            ),
+            style: const pw.TextStyle(fontSize: 7.5, color: _muted),
+          ),
+        ),
       ],
     ),
   );
