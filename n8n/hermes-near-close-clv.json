@@ -1,0 +1,146 @@
+{
+  "id": "uDWZlx4EZzALVDaF",
+  "name": "Hermes Near-Close CLV Tracker (Deploy #3)",
+  "active": true,
+  "activeVersionId": "57d76d5e-b647-404d-8a72-ee1578939690",
+  "nodes": [
+    {
+      "id": "bf9df061-1a78-4815-8bcd-52c4d14f957c",
+      "name": "Every 15 Mins",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cf421b64-861f-42f5-8b5e-028a89fa3f18",
+      "name": "Fetch Unclosed Picks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        272,
+        128
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://tahigoqhuyxedhmeqhnp.supabase.co/rest/v1/daily_picks?select=id,match,league,sport,market,pick,odds,kickoff_time,status,closing_odds&status=in.(published,shadow)&closing_odds=is.null&order=kickoff_time.asc&limit=50",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "C2Wu7alBs4JGpn84",
+          "name": "Noellyne Supabase"
+        }
+      }
+    },
+    {
+      "id": "49348211-6774-447a-ada8-8736461173bd",
+      "name": "Fetch Near-Close Odds & Compute CLV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        128
+      ],
+      "parameters": {
+        "jsCode": "// Deploy #3: Near-Close Sharp Odds & CLV Tracker (single key from $env.THE_ODDS_API_KEY)\n// Only calls The Odds API for picks kicking off within [-10m, +30m] with closing_odds IS NULL.\nconst apiKey = String($env.THE_ODDS_API_KEY || '').trim();\nif (!apiKey) return [];\n\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it && it.json;\n  if (Array.isArray(j)) rows.push(...j);\n  else if (j && j.id) rows.push(j);\n}\n\nconst nowMs = Date.now();\nconst MIN_MS = -10 * 60 * 1000; // up to 10m after kickoff grace\nconst MAX_MS = 30 * 60 * 1000;  // 0-30m before kickoff (near_close window)\n\nconst imminent = rows.filter(r => {\n  if (!r || !r.id || r.closing_odds != null || !r.kickoff_time) return false;\n  const km = Date.parse(r.kickoff_time);\n  if (!Number.isFinite(km)) return false;\n  const diff = km - nowMs;\n  return diff >= MIN_MS && diff <= MAX_MS;\n});\n\nif (!imminent.length) return [];\n\nfunction sportKeyFor(r) {\n  const lg = String(r.league || '').toLowerCase();\n  const sp = String(r.sport || '').toLowerCase();\n  if (sp === 'basketball' || lg.includes('nba') || lg.includes('ncaa')) {\n    return lg.includes('ncaa') ? 'basketball_ncaab' : 'basketball_nba';\n  }\n  if (lg.includes('premier league') || lg.includes('epl') || lg.includes('eng.1')) return 'soccer_epl';\n  if (lg.includes('la liga') || lg.includes('laliga') || lg.includes('esp.1')) return 'soccer_spain_la_liga';\n  if (lg.includes('serie a') || lg.includes('ita.1')) return 'soccer_italy_serie_a';\n  if (lg.includes('bundesliga') || lg.includes('ger.1')) return 'soccer_germany_bundesliga';\n  if (lg.includes('ligue 1') || lg.includes('fra.1')) return 'soccer_france_ligue_one';\n  if (lg.includes('champions league') || lg.includes('ucl')) return 'soccer_uefa_champs_league';\n  if (lg.includes('europa conference') || lg.includes('uecl')) return 'soccer_uefa_europa_conference_league';\n  if (lg.includes('europa league') || lg.includes('uel')) return 'soccer_uefa_europa_league';\n  if (lg.includes('eredivisie')) return 'soccer_netherlands_eredivisie';\n  if (lg.includes('primeira') || lg.includes('portugal')) return 'soccer_portugal_primeira_liga';\n  if (lg.includes('mls')) return 'soccer_usa_mls';\n  if (lg.includes('championship')) return 'soccer_efl_champ';\n  return null;\n}\n\nfunction marketGroupFor(r) {\n  const mk = String(r.market || r.pick || '').toUpperCase();\n  if (mk.startsWith('OVER ') || mk.startsWith('UNDER ')) return 'totals';\n  if (mk.startsWith('SPREAD ')) return 'spreads';\n  return 'h2h';\n}\n\n// Group needed markets per sport_key to minimize API credit usage\nconst reqMap = new Map();\nfor (const r of imminent) {\n  const sk = sportKeyFor(r);\n  if (!sk) continue;\n  if (!reqMap.has(sk)) reqMap.set(sk, new Set());\n  reqMap.get(sk).add(marketGroupFor(r));\n}\n\nconst oddsBySport = {};\nfor (const [sk, mSet] of reqMap.entries()) {\n  const markets = Array.from(mSet).join(',');\n  try {\n    const data = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `https://api.the-odds-api.com/v4/sports/${sk}/odds?apiKey=${apiKey}&regions=eu&bookmakers=pinnacle,betfair_ex_eu&markets=${markets}&oddsFormat=decimal`,\n      json: true,\n      timeout: 12000,\n      ignoreHttpStatusErrors: true\n    });\n    if (Array.isArray(data)) oddsBySport[sk] = data;\n  } catch (e) {}\n}\n\nconst STOP = new Set(['fc','cf','afc','sc','ac','as','ss','us','cd','rc','rcd','real','club','athletic','de','la','le','st','saint','united','city','sporting']);\nconst normTokens = (s) => {\n  const clean = String(s || '')\n    .toLowerCase()\n    .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')\n    .replace(/[^a-z0-9\\s]/g, ' ')\n    .split(/\\s+/)\n    .filter(w => w.length >= 3);\n  const f = clean.filter(w => !STOP.has(w));\n  return f.length ? f : clean;\n};\n\nfunction teamSim(a, b) {\n  const ta = normTokens(a), tb = normTokens(b);\n  if (!ta.length || !tb.length) return 0;\n  let hits = 0;\n  for (const x of ta) {\n    if (tb.some(y => y === x || y.includes(x) || x.includes(y))) hits++;\n  }\n  return hits / Math.max(ta.length, tb.length);\n}\n\nfunction findEvent(events, matchName, kickoffIso) {\n  const parts = String(matchName || '').split(/\\s+vs\\.?\\s+/i);\n  if (parts.length !== 2) return null;\n  const [h, a] = parts;\n  const km = Date.parse(kickoffIso);\n  let best = null, bestSc = 0;\n  for (const ev of (events || [])) {\n    if (ev.commence_time && Number.isFinite(km)) {\n      const diffHrs = Math.abs(Date.parse(ev.commence_time) - km) / 3600000;\n      if (diffHrs > 6) continue;\n    }\n    const sc = (teamSim(h, ev.home_team) + teamSim(a, ev.away_team)) / 2;\n    if (sc >= 0.6 && sc > bestSc) {\n      bestSc = sc;\n      best = ev;\n    }\n  }\n  return best;\n}\n\nconst updates = [];\nfor (const r of imminent) {\n  const sk = sportKeyFor(r);\n  if (!sk || !oddsBySport[sk]) continue;\n  const ev = findEvent(oddsBySport[sk], r.match, r.kickoff_time);\n  if (!ev || !Array.isArray(ev.bookmakers) || !ev.bookmakers.length) continue;\n\n  // Prefer Pinnacle first, then Betfair Exchange EU\n  const bms = [...ev.bookmakers].sort((a, b) => (a.key === 'pinnacle' ? -1 : (b.key === 'pinnacle' ? 1 : 0)));\n  const mk = String(r.market || r.pick || '').trim();\n  const mkUp = mk.toUpperCase();\n  const parts = String(r.match || '').split(/\\s+vs\\.?\\s+/i);\n  const homeName = parts[0] || '';\n  const awayName = parts[1] || '';\n\n  let closingOdds = null;\n  let closingSource = null;\n\n  for (const bm of bms) {\n    const mList = bm.markets || [];\n    if (mkUp.startsWith('OVER ') || mkUp.startsWith('UNDER ')) {\n      const isOver = mkUp.startsWith('OVER ');\n      const lineMatch = mkUp.match(/([0-9]+(?:\\.[0-9]+)?)/);\n      const targetLine = lineMatch ? parseFloat(lineMatch[1]) : null;\n      const totM = mList.find(m => m.key === 'totals');\n      if (totM && targetLine != null) {\n        const outc = (totM.outcomes || []).find(o =>\n          String(o.name || '').toLowerCase() === (isOver ? 'over' : 'under') &&\n          Math.abs(Number(o.point) - targetLine) < 0.01\n        );\n        if (outc && Number(outc.price) > 1.01) {\n          closingOdds = +Number(outc.price).toFixed(2);\n          closingSource = `the-odds-api:${bm.key} (near_close)`;\n          break;\n        }\n      }\n    } else if (mkUp.startsWith('SPREAD ')) {\n      const lineMatch = mk.match(/([+-]?[0-9]+(?:\\.[0-9]+)?)$/);\n      const targetLine = lineMatch ? parseFloat(lineMatch[1]) : null;\n      const spM = mList.find(m => m.key === 'spreads');\n      if (spM && targetLine != null) {\n        const teamPart = mk.replace(/^SPREAD\\s+/i, '').replace(/\\s+[+-]?[0-9]+(?:\\.[0-9]+)?$/, '').trim();\n        const outc = (spM.outcomes || []).find(o =>\n          teamSim(teamPart, o.name) >= 0.5 &&\n          Math.abs(Number(o.point) - targetLine) < 0.05\n        );\n        if (outc && Number(outc.price) > 1.01) {\n          closingOdds = +Number(outc.price).toFixed(2);\n          closingSource = `the-odds-api:${bm.key} (near_close)`;\n          break;\n        }\n      }\n    } else if (mkUp === 'DC 1X' || mkUp === 'DC X2') {\n      const h2h = mList.find(m => m.key === 'h2h');\n      if (h2h) {\n        const oH = (h2h.outcomes || []).find(o => teamSim(homeName, o.name) >= 0.5);\n        const oA = (h2h.outcomes || []).find(o => teamSim(awayName, o.name) >= 0.5);\n        const oD = (h2h.outcomes || []).find(o => String(o.name || '').toLowerCase() === 'draw');\n        const side = mkUp === 'DC 1X' ? oH : oA;\n        if (side && oD && Number(side.price) > 1.01 && Number(oD.price) > 1.01) {\n          const derived = 1 / ((1 / Number(side.price)) + (1 / Number(oD.price)));\n          closingOdds = +derived.toFixed(2);\n          closingSource = `the-odds-api:${bm.key}:derived-dc (near_close)`;\n          break;\n        }\n      }\n    } else {\n      // 1X2 Home/Away or NBA ML\n      const h2h = mList.find(m => m.key === 'h2h');\n      if (h2h) {\n        const isHome = mkUp.includes('(1)') || teamSim(mk.replace(/\\s*(Win|ML|\\(1\\)|\\(2\\)|\\(Win\\))/gi, ''), homeName) >= 0.6;\n        const targetTeam = isHome ? homeName : awayName;\n        const outc = (h2h.outcomes || []).find(o => teamSim(targetTeam, o.name) >= 0.5);\n        if (outc && Number(outc.price) > 1.01) {\n          closingOdds = +Number(outc.price).toFixed(2);\n          closingSource = `the-odds-api:${bm.key} (near_close)`;\n          break;\n        }\n      }\n    }\n  }\n\n  if (closingOdds && closingOdds > 1.01) {\n    const openOdds = Number(r.odds) || 0;\n    const clvPct = openOdds > 1.01 ? +(((openOdds / closingOdds) - 1) * 100).toFixed(2) : null;\n    updates.push({\n      json: {\n        id: r.id,\n        match: r.match,\n        market: mk,\n        opening_odds: openOdds,\n        closing_odds: closingOdds,\n        closing_odds_source: closingSource,\n        clv_pct: clvPct\n      }\n    });\n  }\n}\n\nreturn updates;"
+      }
+    },
+    {
+      "id": "4b3861b8-a291-47a3-9ba8-c113d3ff746b",
+      "name": "PATCH Supabase Closing Odds",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        128
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://tahigoqhuyxedhmeqhnp.supabase.co/rest/v1/daily_picks?id=eq.{{ $json.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ closing_odds: $json.closing_odds, closing_odds_source: $json.closing_odds_source, clv_pct: $json.clv_pct }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "C2Wu7alBs4JGpn84",
+          "name": "Noellyne Supabase"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Mins": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unclosed Picks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Unclosed Picks": {
+      "main": [
+        [
+          {
+            "node": "Fetch Near-Close Odds & Compute CLV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Near-Close Odds & Compute CLV": {
+      "main": [
+        [
+          {
+            "node": "PATCH Supabase Closing Odds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  }
+}
