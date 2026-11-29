@@ -75,9 +75,9 @@ class DailyPicksRepository {
   static const _selectCols =
       'id,match,league,pick,odds,confidence,reasoning,stream_id,'
       'kickoff_time,tags,slip_code,sport,tier,units,edge_pct,'
-      'injury_note,status,result,score,profit_units,settled_at';
+      'injury_note,status,result,score,profit_units,settled_at,is_legacy';
 
-  static const _diskCacheKey = 'noellyne_daily_picks_board_v1';
+  static const _diskCacheKey = 'noellyne_daily_picks_board_v2';
   static const _freshTtl = Duration(minutes: 3);
   static const _maxDiskAge = Duration(hours: 72);
   static const _requestTimeout = Duration(seconds: 9);
@@ -243,7 +243,7 @@ class DailyPicksRepository {
     return raw
         .whereType<Map>()
         .map((row) => DailyPick.fromJson(row.cast<String, dynamic>()))
-        .where((p) => p.pick.isNotEmpty)
+        .where((p) => p.pick.isNotEmpty && !p.isLegacy)
         .toList(growable: false);
   }
 
@@ -258,6 +258,7 @@ class DailyPicksRepository {
       '$base/rest/v1/daily_picks'
       '?select=$_selectCols'
       '&status=eq.$status'
+      '&is_legacy=eq.false'
       '&order=$order'
       '&limit=$limit',
     );

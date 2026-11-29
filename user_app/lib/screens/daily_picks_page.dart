@@ -972,7 +972,9 @@ class _RoiSummaryCard extends StatelessWidget {
         : NoellyneColors.lossInk;
 
     final headerTitle = activeCategory == PickFilter.all
-        ? 'Verified Track Record'
+        ? (graded.length >= 300
+            ? 'Verified Track Record'
+            : 'Track Record (n=${graded.length})')
         : '${activeCategory.label} Audit';
 
     return GlassCard(
@@ -1127,6 +1129,15 @@ class _RoiSummaryCard extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Clean ledger (legacy excluded) · Football Overs paused 29 Nov for calibration${graded.length < 300 ? ' · Early sample (<300)' : ''}.',
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1.3,
+              color: scheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),

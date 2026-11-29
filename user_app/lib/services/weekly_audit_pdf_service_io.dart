@@ -52,18 +52,22 @@ Future<Uint8List> _buildDocumentBytes({
     creator: 'Noellyne Sports Intelligence Engine',
   );
 
-  final graded = ledgerPicks.where((p) => p.isWon || p.isLost).toList();
+  final cleanLedger =
+      ledgerPicks.where((p) => !p.isLegacy).toList(growable: false);
+  final cleanPool =
+      breakdownPool.where((p) => !p.isLegacy).toList(growable: false);
+  final graded = cleanLedger.where((p) => p.isWon || p.isLost).toList();
   final stats = _computeStats(graded);
   final nowLocal = DateTime.now();
   final genLabel =
       '${_shortDate(nowLocal)} ${nowLocal.hour.toString().padLeft(2, '0')}:${nowLocal.minute.toString().padLeft(2, '0')}';
 
   final tierRows = <(String, _AuditStats)>[
-    ('Sure 2+ (>=80%)', _computeStats(breakdownPool.where((p) => p.isSure2).toList())),
-    ('Strong Tier', _computeStats(breakdownPool.where((p) => p.isStrong).toList())),
-    ('High Odds (>=1.85)', _computeStats(breakdownPool.where((p) => p.isHighOdds).toList())),
-    ('Football', _computeStats(breakdownPool.where((p) => !p.isBasketball).toList())),
-    ('NBA Basketball', _computeStats(breakdownPool.where((p) => p.isBasketball).toList())),
+    ('Sure 2+ (>=80%)', _computeStats(cleanPool.where((p) => p.isSure2).toList())),
+    ('Strong Tier', _computeStats(cleanPool.where((p) => p.isStrong).toList())),
+    ('High Odds (>=1.85)', _computeStats(cleanPool.where((p) => p.isHighOdds).toList())),
+    ('Football', _computeStats(cleanPool.where((p) => !p.isBasketball).toList())),
+    ('NBA Basketball', _computeStats(cleanPool.where((p) => p.isBasketball).toList())),
   ];
 
   doc.addPage(
@@ -183,9 +187,11 @@ Future<Uint8List> _buildDocumentBytes({
             ),
             pw.SizedBox(width: 8),
             _kpiBox(
-              'VERIFIED ROI',
+              stats.total >= 300 ? 'VERIFIED ROI' : 'SAMPLE ROI',
               '${stats.roiPct >= 0 ? '+' : ''}${stats.roiPct.toStringAsFixed(1)}%',
-              'Automated grading',
+              stats.total >= 300
+                  ? 'Automated grading'
+                  : 'Early sample (n=${stats.total} < 300)',
               stats.roiPct >= 0 ? _win : _loss,
             ),
             pw.SizedBox(width: 8),
@@ -264,7 +270,7 @@ Future<Uint8List> _buildDocumentBytes({
         ),
         pw.SizedBox(height: 16),
         pw.Text(
-          'SETTLED MATCH LEDGER (${ledgerPicks.length} PICKS)',
+          'SETTLED MATCH LEDGER (${cleanLedger.length} CLEAN PICKS · LEGACY EXCLUDED)',
           style: pw.TextStyle(
             fontSize: 9.5,
             fontWeight: pw.FontWeight.bold,
@@ -298,8 +304,8 @@ Future<Uint8List> _buildDocumentBytes({
                 _th('Net', alignRight: true),
               ],
             ),
-            for (var i = 0; i < ledgerPicks.length; i++)
-              _ledgerRow(ledgerPicks[i], shaded: i.isOdd),
+            for (var i = 0; i < cleanLedger.length; i++)
+              _ledgerRow(cleanLedger[i], shaded: i.isOdd),
           ],
         ),
         pw.SizedBox(height: 12),
@@ -313,7 +319,7 @@ Future<Uint8List> _buildDocumentBytes({
           ),
           child: pw.Text(
             _safe(
-              'Methodology Note (29 Nov 2026): Football Overs were paused from published picks on 29 Nov due to a model formula bug (overstated totals probabilities), not match results.',
+              'Methodology Note (29 Nov 2026): Pre-dedup legacy rows (is_legacy=true) are excluded. Football Overs were paused from published picks on 29 Nov due to a model formula bug (overstated totals probabilities), not match results. Samples below 300 clean picks are informational and do not yet prove long-term statistical edge.',
             ),
             style: const pw.TextStyle(fontSize: 7.5, color: _muted),
           ),

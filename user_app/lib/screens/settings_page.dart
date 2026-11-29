@@ -198,6 +198,7 @@ class _SettingsPageState extends State<SettingsPage> {
     await prefs.remove('nca_channel_favorites_v1');
     await prefs.remove('nca_channel_recent_v1');
     await prefs.remove('noellyne_daily_picks_board_v1');
+    await prefs.remove('noellyne_daily_picks_board_v2');
     DailyPicksRepository.clearCache();
     if (!mounted) return;
     ScaffoldMessenger.of(context)

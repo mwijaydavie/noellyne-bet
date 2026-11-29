@@ -25,6 +25,7 @@ class DailyPick {
     this.score = '',
     this.profitUnits = 0,
     this.settledAt,
+    this.isLegacy = false,
   });
 
   final String id;
@@ -76,6 +77,9 @@ class DailyPick {
   /// Settled net profit/loss in units (e.g. +1.68 or -1.50).
   final double profitUnits;
   final DateTime? settledAt;
+
+  /// True for pre-dedup legacy rows excluded from clean ROI & Audit PDFs.
+  final bool isLegacy;
 
   bool get isHighConfidence => confidence >= 80;
   bool get isBasketball => sport == 'basketball';
@@ -134,6 +138,7 @@ class DailyPick {
         'score': score,
         'profit_units': profitUnits,
         'settled_at': settledAt?.toUtc().toIso8601String(),
+        'is_legacy': isLegacy,
       };
 
   factory DailyPick.fromJson(Map<String, dynamic> json) {
@@ -168,6 +173,7 @@ class DailyPick {
       settledAt: rawSettled == null
           ? null
           : DateTime.tryParse('$rawSettled')?.toLocal(),
+      isLegacy: json['is_legacy'] == true || json['isLegacy'] == true,
     );
   }
 
