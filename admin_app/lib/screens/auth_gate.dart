@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dashboard_page.dart';
 import '../services/admin_web_source_cache.dart';
 import '../services/admin_private_route_guard.dart';
+import '../services/admin_session_guard.dart';
 import '../services/tv_schedule_service.dart';
 import 'login_page.dart';
 
@@ -33,6 +34,7 @@ class _AuthGateState extends State<AuthGate> {
     // Observe identity transitions on every platform, not only the browser.
     final auth = Supabase.instance.client.auth;
     _observedUserId = auth.currentSession?.user.id;
+    unawaited(AdminSessionGuard.onIdentityChanged(_observedUserId));
     _authChanges = auth.onAuthStateChange.listen((state) {
       if (!mounted) return;
       final userId = state.event == AuthChangeEvent.signedOut
@@ -45,6 +47,8 @@ class _AuthGateState extends State<AuthGate> {
       // Invalidate cache/session state immediately, then close ALL private
       // routes (including picker pages and dialogs) after this frame.
       _observedUserId = userId;
+      // Cross-platform wipe: caches, TV guide, scoped prefs, AI session.
+      unawaited(AdminSessionGuard.onIdentityChanged(userId));
       _bindWebCache(userId);
       _checkedUserId = null;
       _accessFuture = null;
@@ -108,13 +112,15 @@ class _AuthGateState extends State<AuthGate> {
       builder: (context, snapshot) {
         final session = Supabase.instance.client.auth.currentSession;
         if (session == null) {
-          _bindWebCache(null);
+          unawaited(AdminSessionGuard.onIdentityChanged(null));
+      _bindWebCache(null);
           _checkedUserId = null;
           _accessFuture = null;
           return const LoginPage();
         }
 
         final userId = session.user.id;
+        unawaited(AdminSessionGuard.onIdentityChanged(userId));
         _bindWebCache(userId);
         _ensureCheck(userId);
 

@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'session_storage.dart';
+
 /// Persist only channel IDs, never playback URLs, headers, or credentials.
 class ChannelLibrary {
   ChannelLibrary();
@@ -13,8 +15,21 @@ class ChannelLibrary {
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      favorites.addAll(prefs.getStringList('nca_channel_favorites_v1') ?? []);
-      recent.addAll((prefs.getStringList('nca_channel_recent_v1') ?? []).take(30));
+      // Scoped per account; legacy unscoped lists are read once for `anon`.
+      final legacy = SessionStorage.scope == 'anon';
+      favorites.addAll(
+        prefs.getStringList(SessionStorage.key('channel_favorites_v1')) ??
+            (legacy
+                ? prefs.getStringList('nca_channel_favorites_v1') ?? const []
+                : const []),
+      );
+      recent.addAll(
+        (prefs.getStringList(SessionStorage.key('channel_recent_v1')) ??
+                (legacy
+                    ? prefs.getStringList('nca_channel_recent_v1') ?? const []
+                    : const []))
+            .take(30),
+      );
     } catch (_) {
       _loading = null;
     }
@@ -39,8 +54,14 @@ class ChannelLibrary {
     final recentSnapshot = recent.toList();
     _saving = _saving.catchError((Object _) {}).then((_) async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList('nca_channel_favorites_v1', favoritesSnapshot);
-      await prefs.setStringList('nca_channel_recent_v1', recentSnapshot);
+      await prefs.setStringList(
+        SessionStorage.key('channel_favorites_v1'),
+        favoritesSnapshot,
+      );
+      await prefs.setStringList(
+        SessionStorage.key('channel_recent_v1'),
+        recentSnapshot,
+      );
     });
     return _saving;
   }

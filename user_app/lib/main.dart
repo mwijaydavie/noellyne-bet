@@ -7,6 +7,8 @@ import 'analytics_service.dart';
 import 'backend_endpoint.dart';
 import 'app_theme.dart';
 import 'noellyne_config.dart';
+import 'services/noellyne_ai_service.dart';
+import 'session_storage.dart';
 import 'native_player.dart';
 import 'widgets/noellyne_dock_bar.dart';
 import 'screens/channels_page.dart';
@@ -30,6 +32,9 @@ Future<void> main() async {
   // sitting on a solid black system bar.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   _installNativeTabRouter();
+  // Private caches are namespaced by user id and wiped on sign-out/switch.
+  SessionStorage.watchAuth();
+  NoellyneAiService.resetSession();
   final backendReady = _initializeBackend();
   runApp(FootballViewerApp(backendReady: backendReady));
 

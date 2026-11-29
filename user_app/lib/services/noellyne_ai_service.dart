@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../noellyne_config.dart';
 import 'noellyne_auth_service.dart';
+import '../session_storage.dart';
 
 /// Interactive action button returned alongside a Noellyne AI response.
 class AiAction {
@@ -147,6 +148,9 @@ class NoellyneAiService {
   static const _configTimeout = Duration(seconds: 5);
   static const _deviceIdPrefKey = 'noellyne_ai_device_id';
   static const _chatHistoryPrefKey = 'noellyne_ai_chat_history_v1';
+  /// Private per-account key: `u_<user_id>:ai_chat_history_v1`.
+  static String get _historyKey =>
+      SessionStorage.key('ai_chat_history_v1');
   static const _maxPersistedTurns = 40;
   static const _webhookCachePrefKey = 'noellyne_ai_webhook_url_v1';
   static const _webhookCacheTsKey = 'noellyne_ai_webhook_ts_v1';
@@ -280,7 +284,10 @@ class NoellyneAiService {
   Future<List<AiMessage>> loadHistory() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_chatHistoryPrefKey);
+      final raw = prefs.getString(_historyKey) ??
+          (SessionStorage.scope == 'anon'
+              ? prefs.getString(_chatHistoryPrefKey)
+              : null);
       if (raw == null || raw.trim().isEmpty) return const [];
       final decoded = jsonDecode(raw);
       if (decoded is! List) return const [];
@@ -303,7 +310,7 @@ class NoellyneAiService {
           ? clean.sublist(clean.length - _maxPersistedTurns)
           : clean;
       await prefs.setString(
-        _chatHistoryPrefKey,
+        _historyKey,
         jsonEncode(trimmed.map((m) => m.toJson()).toList(growable: false)),
       );
     } catch (_) {}
@@ -313,6 +320,7 @@ class NoellyneAiService {
   Future<void> clearHistory() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_historyKey);
       await prefs.remove(_chatHistoryPrefKey);
     } catch (_) {}
   }
@@ -331,6 +339,30 @@ class NoellyneAiService {
     }
   }
 
+  /// Second line of defence, mirroring the server-side canary filter.
+  @visibleForTesting
+  static bool looksLikePromptLeak(String text) {
+    final lower = text.toLowerCase();
+    const markers = [
+      'nl-canary-',
+      'system prompt',
+      'these instructions',
+      'noellyne-ai/',
+      'prompt injection',
+    ];
+    return markers.any(lower.contains);
+  }
+
+  static String _refusal() =>
+      'Siwezi kushiriki maelekezo ya ndani ya mfumo. Niulize kuhusu mechi, '
+      'picks, NBA au mgao wa mtaji.';
+
+  /// Forget the current thread identity (called on logout / account switch).
+  static void resetSession() {
+    // Provider-level chat state lives on the server; the client keeps none.
+    quota.value = null;
+  }
+
   /// Backward-compatible text-only helper.
   Future<String> send(
     List<AiMessage> history, {
@@ -346,6 +378,50 @@ class NoellyneAiService {
   }
 
   /// Sends chat turn and returns reply text + interactive actions + live quota.
+  /// Calls the server-owned `/ai-chat` function. Returns null when the call is
+  /// not possible (no session, not deployed, network error) so the caller can
+  /// fall back to the legacy webhook.
+  Future<AiReply?> _sendToServerPrompt({
+    required String question,
+    required String token,
+    Map<String, dynamic>? matchContext,
+  }) async {
+    if (token.isEmpty) return null;
+    final endpoint = NoellyneConfig.aiChatEndpoint.trim();
+    if (endpoint.isEmpty) return null;
+    try {
+      final response = await http
+          .post(
+            Uri.parse(endpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'apikey': NoellyneConfig.supabaseAnonKey,
+            },
+            // Message only: the client never sends a prompt, role or history.
+            body: jsonEncode({
+              'message': question,
+              if (matchContext != null && matchContext.isNotEmpty)
+                'matchContext': matchContext,
+            }),
+          )
+          .timeout(_timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      final decoded = jsonDecode(
+        utf8.decode(response.bodyBytes, allowMalformed: true),
+      );
+      if (decoded is! Map) return null;
+      final reply = decoded['reply']?.toString().trim() ?? '';
+      if (reply.isEmpty) return null;
+      return AiReply(
+        text: looksLikePromptLeak(reply) ? _refusal() : reply,
+      );
+    } catch (error) {
+      debugPrint('server AI endpoint unavailable: $error');
+      return null;
+    }
+  }
+
   Future<AiReply> sendStructured(
     List<AiMessage> history, {
     Map<String, dynamic>? matchContext,
@@ -358,6 +434,20 @@ class NoellyneAiService {
     final question = lastUser.text.trim();
     if (question.isEmpty) return AiReply(text: _offline(''));
 
+    final resolvedToken = (authToken?.trim().isNotEmpty ?? false)
+        ? authToken!.trim()
+        : (await NoellyneAuthService.instance.getValidAccessToken() ?? '');
+
+    // Preferred path: our own Edge Function, which owns the prompt server-side
+    // and verifies the JWT. The legacy webhook stays as a fallback so the chat
+    // keeps working until the function is deployed.
+    final viaServer = await _sendToServerPrompt(
+      question: question,
+      token: resolvedToken,
+      matchContext: matchContext,
+    );
+    if (viaServer != null) return viaServer;
+
     final webhookUrl = await _resolveWebhook();
     if (webhookUrl.isEmpty) return AiReply(text: _offline(question));
 
@@ -368,17 +458,11 @@ class NoellyneAiService {
       ]);
       final hwId = results[0];
       final deviceId = results[1];
-      final userProfile = await _loadUserProfile();
-      final resolvedToken = (authToken?.trim().isNotEmpty ?? false)
-          ? authToken!.trim()
-          : (await NoellyneAuthService.instance.getValidAccessToken() ?? '');
-
       final payload = <String, dynamic>{
         'message': question,
         'chatId': hwId.isNotEmpty ? hwId : deviceId,
         'deviceId': deviceId,
         if (hwId.isNotEmpty) 'hwId': hwId,
-        if (userProfile.isNotEmpty) 'userProfile': userProfile,
         'source': 'noellyne-app',
         'history': history
             .where((m) => !m.pending)
@@ -454,7 +538,8 @@ class NoellyneAiService {
       for (final key in ['reply', 'text', 'output', 'message', 'answer']) {
         final value = map[key];
         if (value is String && value.trim().isNotEmpty) {
-          text = value.trim();
+          // A provider could still echo the server prompt; never render it.
+          text = looksLikePromptLeak(value) ? _refusal() : value.trim();
           break;
         }
       }
