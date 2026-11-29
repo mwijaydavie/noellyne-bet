@@ -16,6 +16,7 @@ import 'live_links_page.dart';
 import 'live_upload_page.dart';
 import 'my_channels_guide_page.dart';
 import '../services/tv_schedule_service.dart';
+import '../services/admin_session_guard.dart';
 import '../services/admin_web_source_cache.dart';
 import 'stream_source_picker_page.dart';
 import 'tv_schedules_page.dart';
@@ -137,7 +138,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 AdminWebSourceCache.clear();
                 TvScheduleService.invalidateShared();
               }
-              await Supabase.instance.client.auth.signOut();
+              await AdminSessionGuard.signOut();
               // The old private widget tree is destroyed by AuthGate on
               // sign-out; clear the session-scoped tab registry as well.
               if (mounted) setState(() {

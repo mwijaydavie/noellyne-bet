@@ -43,12 +43,18 @@ class NoellyneConfig {
     return uri?.host ?? supabaseUrl;
   }
 
-  /// n8n webhook that powers the in-app Noellyne AI chat. Point this at a
-  /// `Webhook` node wired to your Hermes prompt + provider fallback chain.
-  /// Empty → the app uses its built-in offline betting assistant.
-  static const aiChatWebhook = String.fromEnvironment(
-    'AI_CHAT_WEBHOOK',
-    defaultValue: '',
+  /// Server-side Noellyne AI chat (Supabase Edge Function).
+  ///
+  /// The system prompt, the caller's role, their memory and the published picks
+  /// are all assembled on the server. The app only sends the user's message and
+  /// its own JWT — never a prompt, never an identity claim.
+  ///
+  /// The old n8n `AI_CHAT_WEBHOOK` is deliberately **not** used any more: that
+  /// webhook was public, unauthenticated and owned by the same provider keys.
+  static const aiChatEndpoint = String.fromEnvironment(
+    'AI_CHAT_ENDPOINT',
+    defaultValue:
+        'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/ai-chat',
   );
 
   /// Cloudflare / Vercel match feed.

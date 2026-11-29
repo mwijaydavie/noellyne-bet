@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../app_theme.dart';
 import '../app_update_service.dart';
 import '../channel_library.dart';
+import '../session_storage.dart';
 import '../design/noellyne_skeleton.dart';
 import '../design/noellyne_ui.dart';
 import '../noellyne_config.dart';
@@ -163,6 +164,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ChannelLibrary.instance.favorites.clear();
     ChannelLibrary.instance.recent.clear();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(SessionStorage.key('channel_favorites_v1'));
+    await prefs.remove(SessionStorage.key('channel_recent_v1'));
     await prefs.remove('nca_channel_favorites_v1');
     await prefs.remove('nca_channel_recent_v1');
     if (!mounted) return;
@@ -331,9 +334,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           leading: const _TileIcon(Icons.bolt_rounded),
                           title: const _TileTitle('AI engine'),
                           subtitle: _TileSub(
-                            NoellyneConfig.aiChatWebhook.trim().isEmpty
-                                ? 'Offline brain (add AI_CHAT_WEBHOOK)'
-                                : 'n8n webhook connected',
+                            NoellyneConfig.aiChatEndpoint.trim().isEmpty
+                                ? 'Offline brain (no server endpoint)'
+                                : 'Server-owned prompt · JWT verified',
                           ),
                         ),
                         const Divider(height: 1, indent: 16, endIndent: 16),

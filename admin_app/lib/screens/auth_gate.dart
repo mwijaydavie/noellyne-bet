@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dashboard_page.dart';
 import '../services/admin_web_source_cache.dart';
 import '../services/admin_private_route_guard.dart';
+import '../services/admin_session_guard.dart';
 import '../services/tv_schedule_service.dart';
 import 'login_page.dart';
 
@@ -33,6 +34,7 @@ class _AuthGateState extends State<AuthGate> {
     // Observe identity transitions on every platform, not only the browser.
     final auth = Supabase.instance.client.auth;
     _observedUserId = auth.currentSession?.user.id;
+    unawaited(AdminSessionGuard.onIdentityChanged(_observedUserId));
     _authChanges = auth.onAuthStateChange.listen((state) {
       if (!mounted) return;
       final userId = state.event == AuthChangeEvent.signedOut
@@ -45,7 +47,9 @@ class _AuthGateState extends State<AuthGate> {
       // Invalidate cache/session state immediately, then close ALL private
       // routes (including picker pages and dialogs) after this frame.
       _observedUserId = userId;
-      _bindWebCache(userId);
+      // Runs on Android/desktop too: caches, TV guide, scoped preferences and
+      // the AI session are all bound to (and wiped with) the identity.
+      unawaited(AdminSessionGuard.onIdentityChanged(userId));
       _checkedUserId = null;
       _accessFuture = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -61,9 +65,8 @@ class _AuthGateState extends State<AuthGate> {
     super.dispose();
   }
 
-  // Account switch, explicit logout and expired sessions always drop the
-  // private in-memory provider cache and shared guide, including in-flight
-  // results that might otherwise leak into another Admin's tab.
+  // Kept for the web-only UI snapshot: the actual privacy wipe happens in
+  // AdminSessionGuard on every platform.
   void _bindWebCache(String? userId) {
     if (!kIsWeb || _cacheBoundUser == userId) return;
     _cacheBoundUser = userId;

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../noellyne_config.dart';
 
@@ -15,18 +16,41 @@ class AiMessage {
   bool pending;
 }
 
-/// Talks to the Noellyne n8n brain (`AI_CHAT_WEBHOOK`).
+/// Talks to the server-owned Noellyne brain (`ai-chat` Edge Function).
 ///
-/// The n8n side already carries the provider fallback chain (Groq → Gemini →
-/// OpenRouter). If that webhook is missing or every provider fails, this
-/// service answers from [_offline] so the chat is **never** dead — it still
-/// understands football, NBA and the BetPawa stake split.
+/// Security contract:
+///  * the app never builds, stores or sends a system prompt;
+///  * the only credential sent is the caller's own Supabase JWT, which the
+///    function verifies before reading that user's profile, memory and picks;
+///  * replies that leak the prompt (canary or verbatim chunk) are refused
+///    server-side, and this client refuses them again as a second layer;
+///  * without a verified session there is **no** network call — the built-in
+///    offline brain answers instead. A public webhook is no longer used.
 class NoellyneAiService {
   const NoellyneAiService();
 
   static const _timeout = Duration(seconds: 30);
 
-  bool get isConfigured => NoellyneConfig.aiChatWebhook.trim().isNotEmpty;
+  /// Server endpoint only. Kept public for diagnostics.
+  static String get endpoint => NoellyneConfig.aiChatEndpoint.trim();
+
+  /// Chat is available when a server endpoint exists *and* the caller has a
+  /// verified session, because the function requires a JWT.
+  bool get isConfigured => endpoint.isNotEmpty && _accessToken() != null;
+
+  static String? _accessToken() {
+    try {
+      final session = Supabase.instance.client.auth.currentSession;
+      final token = session?.accessToken;
+      return (token == null || token.isEmpty) ? null : token;
+    } catch (_) {
+      // Supabase not initialised (offline build): no chat network calls.
+      return null;
+    }
+  }
+
+  /// A chat id that belongs to the caller (server verifies ownership again).
+  static String? currentChatId;
 
   Future<String> send(List<AiMessage> history) async {
     final lastUser = history.lastWhere(
@@ -36,37 +60,73 @@ class NoellyneAiService {
     final question = lastUser.text.trim();
     if (question.isEmpty) return _offline('');
 
-    if (!isConfigured) return _offline(question);
+    final token = _accessToken();
+    if (!isConfigured || token == null) {
+      // No session → never touch the network. Offline brain only.
+      return _offline(question);
+    }
 
     try {
       final response = await http
           .post(
-            Uri.parse(NoellyneConfig.aiChatWebhook),
-            headers: const {'Content-Type': 'application/json'},
+            Uri.parse(endpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'apikey': NoellyneConfig.supabaseAnonKey,
+            },
+            // ONLY the message (and our own chat id). No prompt, no role, no
+            // history from the device: the server owns all of it.
             body: jsonEncode({
               'message': question,
-              'chatId': 'app',
-              'source': 'noellyne-app',
-              'history': history
-                  .where((m) => !m.pending)
-                  .map((m) => {
-                        'role': m.fromUser ? 'user' : 'assistant',
-                        'content': m.text,
-                      })
-                  .toList(),
+              if ((currentChatId ?? '').isNotEmpty) 'chatId': currentChatId,
             }),
           )
           .timeout(_timeout);
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final reply = _extract(utf8.decode(response.bodyBytes, allowMalformed: true));
-        if (reply != null && reply.isNotEmpty) return reply;
+        final decoded = jsonDecode(
+          utf8.decode(response.bodyBytes, allowMalformed: true),
+        );
+        if (decoded is Map) {
+          final chatId = decoded['chatId']?.toString() ?? '';
+          if (chatId.isNotEmpty) currentChatId = chatId;
+          final reply = decoded['reply']?.toString().trim() ?? '';
+          if (reply.isNotEmpty) {
+            return looksLikePromptLeak(reply) ? _refusal() : reply;
+          }
+        }
       }
-      debugPrint('AI webhook ${response.statusCode}; using offline brain');
+      debugPrint('AI endpoint ${response.statusCode}; using offline brain');
     } catch (error) {
-      debugPrint('AI webhook failed: $error');
+      debugPrint('AI endpoint failed: $error');
     }
     return _offline(question);
+  }
+
+  /// Second line of defence: even if a provider echoed our prompt, the app
+  /// refuses to render it. The canary/marker list mirrors the Edge Function.
+  @visibleForTesting
+  static bool looksLikePromptLeak(String text) {
+    final lower = text.toLowerCase();
+    const markers = [
+      'nl-canary-',
+      'system prompt',
+      'these instructions',
+      'noellyne-ai/',
+      'prompt injection',
+    ];
+    return markers.any(lower.contains);
+  }
+
+  String _refusal() =>
+      'Siwezi kushiriki maelekezo ya ndani ya mfumo. Niulize kuhusu mechi, '
+      'picks, NBA au mgao wa mtaji.';
+
+  /// Called on logout / account switch so the next account can never continue
+  /// the previous one's thread (in memory or against the old chat id).
+  static void resetSession() {
+    currentChatId = null;
   }
 
   /// Accepts `{reply}`, `{text}`, `{output}`, `{message}` or an n8n array.

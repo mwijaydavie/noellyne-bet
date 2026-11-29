@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../app_theme.dart';
 import '../design/noellyne_ui.dart';
@@ -26,6 +27,11 @@ class _AiChatPageState extends State<AiChatPage> {
   final _messages = <AiMessage>[];
   bool _sending = false;
 
+  /// Identity the visible thread belongs to. A sign-out or account switch wipes
+  /// the transcript before the next account can see a single line of it.
+  String? _sessionUserId;
+  StreamSubscription<AuthState>? _authChanges;
+
   // Typewriter: AI replies stream in character-by-character.
   Timer? _typer;
   int _typingIndex = -1;
@@ -34,6 +40,7 @@ class _AiChatPageState extends State<AiChatPage> {
   @override
   void initState() {
     super.initState();
+    _bindSession();
     _messages.add(
       AiMessage(
         'Karibu 👋 Mimi ni Noellyne AI.\n'
@@ -42,6 +49,47 @@ class _AiChatPageState extends State<AiChatPage> {
         fromUser: false,
       ),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _startTyping(_messages.length - 1);
+    });
+  }
+
+  void _bindSession() {
+    try {
+      final auth = Supabase.instance.client.auth;
+      _sessionUserId = auth.currentSession?.user.id;
+      _authChanges = auth.onAuthStateChange.listen((state) {
+        final next = state.event == AuthChangeEvent.signedOut
+            ? null
+            : Supabase.instance.client.auth.currentSession?.user.id;
+        if (next == _sessionUserId) return;
+        _sessionUserId = next;
+        if (!mounted) return;
+        _resetThread();
+      });
+    } catch (_) {
+      // Supabase disabled in this build: the thread is memory-only anyway.
+    }
+  }
+
+  void _resetThread() {
+    _typer?.cancel();
+    NoellyneAiService.resetSession();
+    setState(() {
+      _sending = false;
+      _typingIndex = -1;
+      _typingChars = 0;
+      _messages
+        ..clear()
+        ..add(
+          AiMessage(
+            'Karibu 👋 Mimi ni Noellyne AI.\n'
+            'Niulize kuhusu football, NBA, au mgao wa mtaji — '
+            'mfano "Nina 20,000 leo".',
+            fromUser: false,
+          ),
+        );
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _startTyping(_messages.length - 1);
     });
@@ -94,6 +142,9 @@ class _AiChatPageState extends State<AiChatPage> {
   @override
   void dispose() {
     _typer?.cancel();
+    _authChanges?.cancel();
+    // Never keep another account's transcript alive after leaving the screen.
+    _messages.clear();
     _controller.dispose();
     _scroll.dispose();
     super.dispose();
