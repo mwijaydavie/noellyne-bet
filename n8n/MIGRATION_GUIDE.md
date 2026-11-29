@@ -2,7 +2,7 @@
 
 **Authors:** David Erick Mwijage & Clemence W. N'gunda — **Altraware Technology Ltd**  
 **Production Host:** `https://mwijay.duckdns.org` (AWS EC2 `i-0cc1e65a07b17d1d5`, `eu-north-1`)  
-**Dedicated Noellyne Supabase:** `tahigoqhuyxedhmeqhnp` (`https://tahigoqhuyxedhmeqhnp.supabase.co`)  
+**Dedicated Noellyne Supabase:** `tahigoqhuyxedhmeqhnp` (`https://tahigoqhuyxedhmeqhnp.supabase.co`, Project: `Noellyne`)  
 **Firebase Project:** `altraware-automations` (`noellyne.app`)
 
 All workflow files in this directory are **100% sanitized** via `scripts/sanitize_n8n_backup.py` (zero API keys, JWTs, bot tokens, or private keys committed to Git).
