@@ -3,6 +3,8 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'design/noellyne_shaders.dart';
+
 /// Noellyne Bet design tokens — see DESIGN_SYSTEM.md (locked brief).
 ///
 /// Warm Editorial Glassmorphism: alabaster canvas, terracotta ambient glow,
@@ -286,6 +288,10 @@ class NoellyneBackground extends StatelessWidget {
             color: (dark ? NoellyneColors.glowDark : NoellyneColors.glowDeep)
                 .withValues(alpha: dark ? .18 : .30),
           ),
+        ),
+        // Whisper-subtle static film grain texture (zero per-frame GPU cost).
+        Positioned.fill(
+          child: FilmGrainOverlay(opacity: dark ? 0.028 : 0.022),
         ),
         child,
       ],

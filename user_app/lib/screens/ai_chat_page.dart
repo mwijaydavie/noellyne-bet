@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_theme.dart';
+import '../design/noellyne_shaders.dart';
 import '../design/noellyne_ui.dart';
 import '../services/noellyne_ai_service.dart';
 import '../services/noellyne_auth_service.dart';
@@ -283,6 +284,7 @@ class _AiChatPageState extends State<AiChatPage> {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: scheme.surface,
@@ -412,6 +414,120 @@ class _AiChatPageState extends State<AiChatPage> {
       body: NoellyneBackground(
         child: Column(
           children: [
+            AnimatedSize(
+              duration: NoellyneMotion.reveal,
+              curve: NoellyneMotion.revealCurve,
+              child: _messages.length <= 1
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(24),
+                        child: SizedBox(
+                          height: 112,
+                          width: double.infinity,
+                          child: NoellyneGrainient(
+                            interactive: true,
+                            intro: true,
+                            angle: 48,
+                            flow: 0.9,
+                            silk: 0.38,
+                            grainAmount: 0.08,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    (dark
+                                            ? NoellyneColors.canvasDark
+                                            : NoellyneColors.canvasLight)
+                                        .withValues(alpha: dark ? 0.52 : 0.45),
+                                    Colors.transparent,
+                                  ],
+                                ),
+                                border: Border.all(
+                                  color: Colors.white.withValues(
+                                    alpha: dark ? 0.16 : 0.5,
+                                  ),
+                                ),
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 44,
+                                      height: 44,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(14),
+                                        color: (dark
+                                                ? Colors.white
+                                                : NoellyneColors.ink)
+                                            .withValues(alpha: 0.14),
+                                        border: Border.all(
+                                          color: Colors.white.withValues(
+                                            alpha: 0.25,
+                                          ),
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 22,
+                                        color: dark
+                                            ? Colors.white
+                                            : NoellyneColors.ink,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          DecodeText(
+                                            'NOELLYNE AI STUDIO',
+                                            duration: const Duration(
+                                              milliseconds: 700,
+                                            ),
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                              letterSpacing: 1.6,
+                                              color: dark
+                                                  ? Colors.white
+                                                  : NoellyneColors.ink,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Touch silk or ask about today’s matches, NBA injuries & stake splits.',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              height: 1.32,
+                                              color: (dark
+                                                      ? Colors.white
+                                                      : NoellyneColors.ink)
+                                                  .withValues(alpha: 0.85),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
             Expanded(
               child: ListView.builder(
                 controller: _scroll,

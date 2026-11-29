@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_theme.dart';
+import '../design/noellyne_shaders.dart';
 import '../design/noellyne_ui.dart';
 import '../models/daily_pick.dart';
 import '../services/daily_picks_repository.dart';
@@ -2441,12 +2442,33 @@ class _DailyBankerCard extends StatelessWidget {
     final ret = slip.estReturnTzs(stake);
     final profit = slip.estProfitTzs(stake);
 
-    return GlassCard(
-      glowCorner: true,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(26),
+      child: Stack(
         children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Opacity(
+                opacity: dark ? 0.34 : 0.22,
+                child: NoellyneGrainient(
+                  interactive: false,
+                  intro: false,
+                  lightMode: !dark,
+                  angle: 42,
+                  flow: 0.75,
+                  silk: 0.32,
+                  grainAmount: 0.06,
+                  speed: 0.75,
+                ),
+              ),
+            ),
+          ),
+          GlassCard(
+            glowCorner: false,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
           Row(
             children: [
               const Icon(
@@ -2587,6 +2609,9 @@ class _DailyBankerCard extends StatelessWidget {
               ),
             ],
           ),
+        ],
+      ),
+    ),
         ],
       ),
     );

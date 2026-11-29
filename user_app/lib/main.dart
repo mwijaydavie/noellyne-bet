@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'analytics_service.dart';
 import 'backend_endpoint.dart';
 import 'app_theme.dart';
+import 'design/noellyne_shaders.dart';
 import 'noellyne_config.dart';
 import 'services/noellyne_ai_service.dart';
 import 'session_storage.dart';
@@ -28,6 +29,8 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Pre-warm GPU Grainient & GradientASCII shaders on frame 0 for instant splash.
+  unawaited(NoellyneShaderCache.warmUp());
   // Edge-to-edge so the floating dock blurs the content behind it instead of
   // sitting on a solid black system bar.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -194,7 +197,9 @@ class _FirstRunGateState extends State<_FirstRunGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_checked) return const SizedBox.shrink();
+    if (!_checked) {
+      return Scaffold(backgroundColor: Theme.of(context).colorScheme.surface);
+    }
     if (!_seen) {
       return WelcomePage(
         onDone: () {

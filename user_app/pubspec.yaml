@@ -48,6 +48,9 @@ flutter:
           weight: 800
 
   uses-material-design: true
+  shaders:
+    - shaders/grainient.frag
+    - shaders/gradient_ascii.frag
   assets:
     - assets/nca_icon.png
     - assets/embedded_player.html

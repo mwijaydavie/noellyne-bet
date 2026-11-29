@@ -10,6 +10,7 @@ import '../screens/network_diagnostics_page.dart';
 import '../screens/reminders_page.dart';
 import '../screens/settings_page.dart';
 import '../screens/home_page.dart';
+import '../screens/welcome_page.dart';
 import 'root_back_guard.dart';
 import 'noellyne_lobby.dart';
 import 'theme_mode_button.dart';
@@ -42,7 +43,7 @@ class NoellyneDockBar extends StatelessWidget {
     // Every root tab is wrapped so Android Back returns Home (or asks for a
     // second press) instead of closing the app.
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute<void>(
+      NoellynePageRoute<void>(
         builder: (_) => RootBackGuard(
           isHome: page is HomePage,
           child: page,
@@ -131,13 +132,13 @@ Future<void> openAiChat(
   Map<String, dynamic>? matchContext,
 }) async {
   await Navigator.of(context).push(
-    MaterialPageRoute<void>(
+    NoellynePageRoute<void>(
       builder: (_) => AiChatPage(
         initialPrompt: initialPrompt,
         matchContext: matchContext,
         onOpenPicks: () {
           Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const DailyPicksPage()),
+            NoellynePageRoute<void>(builder: (_) => const DailyPicksPage()),
           );
         },
       ),
@@ -217,6 +218,17 @@ Future<void> showNoellyneMoreSheet(BuildContext context) async {
                 onTap: () {
                   Navigator.of(sheetContext).pop();
                   push(const NetworkDiagnosticsPage());
+                },
+              ),
+              _MoreTile(
+                icon: Icons.auto_awesome_motion_rounded,
+                title: 'Interactive Intro',
+                subtitle: 'Experience the GradientASCII welcome',
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  push(WelcomePage(
+                    onDone: () => Navigator.of(context).pop(),
+                  ));
                 },
               ),
               const Divider(height: 18),

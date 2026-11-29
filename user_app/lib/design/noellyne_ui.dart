@@ -616,6 +616,35 @@ class _RevealInState extends State<RevealIn>
   }
 }
 
+/// Fluid editorial page transition: gentle fade + subtle vertical glide.
+class NoellynePageRoute<T> extends PageRouteBuilder<T> {
+  NoellynePageRoute({required WidgetBuilder builder, super.settings})
+      : super(
+          transitionDuration: const Duration(milliseconds: 260),
+          reverseTransitionDuration: const Duration(milliseconds: 220),
+          pageBuilder: (context, animation, secondaryAnimation) =>
+              builder(context),
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+            if (reduce) return child;
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: NoellyneMotion.revealCurve,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.025),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: child,
+              ),
+            );
+          },
+        );
+}
+
 /// Floating frosted bottom dock + detached glowing AI button (right).
 /// This is one of the few places real blur is allowed.
 class FloatingDock extends StatelessWidget {
@@ -637,12 +666,18 @@ class FloatingDock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final count = items.isEmpty ? 1 : items.length;
+    final clamped = index.clamp(0, count - 1);
+    final alignX = count == 1 ? 0.0 : -1.0 + (2.0 * clamped) / (count - 1);
+    final activeBg = dark ? NoellyneColors.glowDark : NoellyneColors.ink;
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          // Stadium capsule: 60 high, fully rounded, 5px inner inset.
+          // Stadium capsule: 60 high, fully rounded, 5px inner inset with
+          // spring-gliding active pill indicator.
           Expanded(
             child: SizedBox(
               height: 60,
@@ -650,19 +685,48 @@ class FloatingDock extends StatelessWidget {
                 radius: 999,
                 padding: const EdgeInsets.all(5),
                 sigma: 18,
-                child: Row(
+                child: Stack(
                   children: [
-                    for (var i = 0; i < items.length; i++)
-                      Expanded(
-                        child: _DockTile(
-                          item: items[i],
-                          active: i == index,
-                          onTap: () {
-                            HapticFeedback.lightImpact();
-                            onSelected(i);
-                          },
+                    AnimatedAlign(
+                      duration: const Duration(milliseconds: 280),
+                      curve: NoellyneMotion.tapCurve,
+                      alignment: Alignment(alignX, 0),
+                      child: FractionallySizedBox(
+                        widthFactor: 1 / count,
+                        heightFactor: 1,
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 1),
+                          decoration: BoxDecoration(
+                            color: activeBg,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: [
+                              BoxShadow(
+                                color: activeBg.withValues(
+                                  alpha: dark ? 0.34 : 0.22,
+                                ),
+                                blurRadius: 14,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
+                    ),
+                    Row(
+                      children: [
+                        for (var i = 0; i < items.length; i++)
+                          Expanded(
+                            child: _DockTile(
+                              item: items[i],
+                              active: i == index,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                onSelected(i);
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -670,42 +734,94 @@ class FloatingDock extends StatelessWidget {
           ),
           if (onAiPressed != null) ...[
             const SizedBox(width: 12),
-            PressableScale(
+            _BreathingAiOrb(
+              tooltip: aiTooltip,
+              dark: dark,
               onTap: () {
-                HapticFeedback.lightImpact();
+                HapticFeedback.mediumImpact();
                 onAiPressed!();
               },
-              scale: .95,
-              child: Tooltip(
-                message: aiTooltip,
-                child: Container(
-                  width: 60,
-                  height: 60,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [Color(0xFFF4977E), Color(0xFFE57558)],
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFFE57558).withValues(alpha: .45),
-                        blurRadius: 26,
-                        offset: const Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: Icon(
-                    Icons.auto_awesome_rounded,
-                    color: dark ? NoellyneColors.ink : Colors.white,
-                    size: 25,
-                  ),
-                ),
-              ),
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _BreathingAiOrb extends StatefulWidget {
+  const _BreathingAiOrb({
+    required this.tooltip,
+    required this.dark,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final bool dark;
+  final VoidCallback onTap;
+
+  @override
+  State<_BreathingAiOrb> createState() => _BreathingAiOrbState();
+}
+
+class _BreathingAiOrbState extends State<_BreathingAiOrb>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2600),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return PressableScale(
+      onTap: widget.onTap,
+      scale: .94,
+      child: Tooltip(
+        message: widget.tooltip,
+        child: AnimatedBuilder(
+          animation: _pulse,
+          builder: (context, child) {
+            final t = reduce ? 0.5 : Curves.easeInOutSine.transform(_pulse.value);
+            return Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [NoellyneColors.glowSoft, NoellyneColors.glowDeep],
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.35 + t * 0.2),
+                  width: 1.0,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: NoellyneColors.glowDeep
+                        .withValues(alpha: 0.34 + t * 0.22),
+                    blurRadius: 20 + t * 14,
+                    spreadRadius: t * 2.5,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: child,
+            );
+          },
+          child: Icon(
+            Icons.auto_awesome_rounded,
+            color: widget.dark ? NoellyneColors.ink : Colors.white,
+            size: 25,
+          ),
+        ),
       ),
     );
   }
@@ -729,42 +845,40 @@ class _DockTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final activeBg = dark ? NoellyneColors.glowDark : NoellyneColors.ink;
     final activeFg = dark ? NoellyneColors.ink : Colors.white;
     final fg = active ? activeFg : Theme.of(context).colorScheme.onSurfaceVariant;
 
     return PressableScale(
       onTap: onTap,
       scale: .95,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 240),
-        curve: NoellyneMotion.tapCurve,
-        margin: const EdgeInsets.symmetric(horizontal: 1),
-        decoration: BoxDecoration(
-          color: active ? activeBg : Colors.transparent,
-          // Full pill so the indicator curve runs concentrically inside the
-          // 999-radius dock capsule.
-          borderRadius: BorderRadius.circular(999),
-        ),
+      child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           mainAxisSize: MainAxisSize.max,
           children: [
-            Icon(
-              active ? (item.activeIcon ?? item.icon) : item.icon,
-              size: 20,
-              color: fg,
+            AnimatedScale(
+              scale: active ? 1.08 : 1.0,
+              duration: const Duration(milliseconds: 220),
+              curve: NoellyneMotion.tapCurve,
+              child: Icon(
+                active ? (item.activeIcon ?? item.icon) : item.icon,
+                size: 20,
+                color: fg,
+              ),
             ),
             const SizedBox(height: 2),
-            Text(
-              item.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 200),
               style: TextStyle(
                 color: fg,
                 fontSize: 10.5,
                 fontWeight: active ? FontWeight.w800 : FontWeight.w600,
                 height: 1.05,
+              ),
+              child: Text(
+                item.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
