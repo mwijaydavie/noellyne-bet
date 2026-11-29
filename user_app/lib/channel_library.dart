@@ -12,6 +12,15 @@ class ChannelLibrary {
   Future<void> _saving = Future.value();
 
   Future<void> load() => _loading ??= _load();
+
+  /// Drops in-memory favorites/recents so an account switch reloads from the
+  /// new user's scoped preferences instead of keeping the old account in RAM.
+  void resetInMemory() {
+    favorites.clear();
+    recent.clear();
+    _loading = null;
+  }
+
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();

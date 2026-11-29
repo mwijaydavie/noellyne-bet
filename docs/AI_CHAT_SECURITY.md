@@ -143,9 +143,32 @@ supabase functions deploy ai-chat
     `select * from ai_messages;` returns only B's rows.
 15. Attempt `insert into ai_messages (chat_id, …) values ('<A chat id>', …)` with
     B's JWT → blocked by RLS.
-16. Check the device: `adb shell run-as com.example.football_viewer ls shared_prefs`
-    after logout → no `u_<A-id>:*` or `nca_channel_*` keys remain.
-17. Repeat on Android (the old bug only skipped the wipe there) **and** web.
+16. Check on Android (debug builds only, `applicationId = noellyne.app`):
+    `adb shell run-as noellyne.app ls shared_prefs` after logout → no
+    `u_<A-id>:*`, `noellyne_ai_chat_history_v1`, or `nca_channel_*` keys remain.
+17. Repeat on Android (Viewer uses `NoellyneAuthService` against
+    `tahigoqhuyxedhmeqhnp.supabase.co`; Admin uses `Supabase.instance.client.auth`)
+    **and** web.
+
+## Post-PR #7 Follow-up Hardening (2026-11-29)
+
+1. **Live n8n Production Hardening (`mKAODz9f6rZyLCT7` → `v4.1`):** Applied the
+   canary (`NL-CANARY-*`), input sanitizer, pre-LLM prompt-extraction guard,
+   `guardReply()` (EN/SW leak markers + 8-gram verbatim check), 20 msg/min burst
+   rate limit, and zero client `userProfile` trust **live** on
+   `mwijay.duckdns.org`, while preserving full **Live ESPN 2026/27 + Gemini
+   Google Search Grounding** (verified 7/7 live QA tests).
+2. **Prevented third-party JWT leak in Viewer:** `NoellyneConfig.aiChatEndpoint`
+   no longer defaults to the external stream Supabase (`woggzix...`).
+   `_sendToServerPrompt()` now enforces host equality with `picksSupabaseUrl`
+   (`tahigoqhuyxedhmeqhnp.supabase.co`) and sends `picksSupabaseAnonKey`.
+3. **Real Viewer Auth Wiring:** Rewired `SessionStorage`, `AiChatPage`,
+   `SettingsPage`, `ChannelLibrary`, and `NoellyneAuthService.signOut()` to
+   `NoellyneAuthService.instance.user` so `u_<user_id>:` isolation and full
+   logout wipe actually execute on Android/Web.
+4. **Edge Function alignment:** Updated `supabase/functions/ai-chat/index.ts`
+   to read `user_entitlements` (matching live schema), enable Gemini 2.5 Flash
+   with live Google Search grounding first, and block direct extraction attacks.
 
 ## Files changed
 

@@ -10,7 +10,6 @@ import '../services/noellyne_ai_service.dart';
 import '../services/noellyne_auth_service.dart';
 import 'daily_picks_page.dart';
 import 'home_page.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Noellyne AI — a real chat view over the n8n betting brain, with an offline
 /// fallback so it never looks broken when the webhook isn't wired yet.
@@ -49,36 +48,47 @@ class _AiChatPageState extends State<AiChatPage> {
         fromUser: false,
       );
 
-  StreamSubscription<AuthState>? _authChanges;
   String? _sessionUserId;
 
-  /// A sign-out or account switch wipes the transcript (memory **and** the
-  /// per-user local cache) before another account can read it.
+  /// Listens to the real [NoellyneAuthService] identity so a sign-out or
+  /// account switch immediately wipes the in-memory thread and reloads only
+  /// the new account's scoped cache.
   void _bindSession() {
-    try {
-      final auth = Supabase.instance.client.auth;
-      _sessionUserId = auth.currentSession?.user.id;
-      _authChanges = auth.onAuthStateChange.listen((state) async {
-        final next = state.event == AuthChangeEvent.signedOut
-            ? null
-            : Supabase.instance.client.auth.currentSession?.user.id;
-        if (next == _sessionUserId) return;
-        _sessionUserId = next;
-        await _service.clearHistory();
-        NoellyneAiService.resetSession();
-        if (!mounted) return;
-        _typer?.cancel();
-        setState(() {
-          _messages
-            ..clear()
-            ..add(_welcomeMessage());
-          _sending = false;
-          _typingIndex = -1;
-          _typingChars = 0;
-        });
+    _sessionUserId = NoellyneAuthService.instance.user.value?.id;
+    NoellyneAuthService.instance.user.addListener(_onAuthChanged);
+  }
+
+  void _onAuthChanged() {
+    final next = NoellyneAuthService.instance.user.value?.id;
+    if (next == _sessionUserId) return;
+    _sessionUserId = next;
+    unawaited(_resetForIdentityChange(next));
+  }
+
+  Future<void> _resetForIdentityChange(String? nextUserId) async {
+    if (nextUserId == null || nextUserId.isEmpty) {
+      await _service.clearHistory();
+    }
+    NoellyneAiService.resetSession();
+    if (!mounted) return;
+    _typer?.cancel();
+    setState(() {
+      _messages
+        ..clear()
+        ..add(_welcomeMessage());
+      _sending = false;
+      _typingIndex = -1;
+      _typingChars = 0;
+    });
+    if (nextUserId != null && nextUserId.isNotEmpty) {
+      final saved = await _service.loadHistory();
+      if (!mounted || saved.isEmpty) return;
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(saved);
       });
-    } catch (_) {
-      // Supabase disabled: nothing private is persisted.
+      _scrollToEnd();
     }
   }
 
@@ -174,7 +184,7 @@ class _AiChatPageState extends State<AiChatPage> {
 
   @override
   void dispose() {
-    _authChanges?.cancel();
+    NoellyneAuthService.instance.user.removeListener(_onAuthChanged);
     _messages.clear();
     _typer?.cancel();
     _controller.dispose();

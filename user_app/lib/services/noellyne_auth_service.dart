@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../noellyne_config.dart';
+import '../session_storage.dart';
 
 /// Authenticated Noellyne Bet account backed by the dedicated Supabase Auth
 /// project (`NoellyneConfig.picksSupabaseUrl` — `tahigoqhuyxedhmeqhnp`).
@@ -333,6 +334,10 @@ class NoellyneAuthService {
     final parsedUser = NoellyneUser.fromJson(userRaw);
     final expiresAt = DateTime.now().toUtc().add(Duration(seconds: expiresIn));
 
+    // Wipe prior account/anon caches BEFORE publishing the new user and writing
+    // scoped profile prefs so nothing races with the auth listener.
+    await SessionStorage.ensureScopedFor(parsedUser.id);
+
     _accessToken = access;
     if (refresh.isNotEmpty) _refreshToken = refresh;
     _expiresAt = expiresAt;
@@ -348,10 +353,11 @@ class NoellyneAuthService {
         'user': parsedUser.toJson(),
       }),
     );
-    // Auto-fill display name in Settings if the user hasn't set one yet.
-    final existingName = prefs.getString('noellyne.profile.name')?.trim() ?? '';
+    // Auto-fill scoped display name in Settings if this account hasn't set one yet.
+    final scopedNameKey = SessionStorage.key('profile_name');
+    final existingName = prefs.getString(scopedNameKey)?.trim() ?? '';
     if (existingName.isEmpty && parsedUser.displayName.isNotEmpty) {
-      await prefs.setString('noellyne.profile.name', parsedUser.displayName);
+      await prefs.setString(scopedNameKey, parsedUser.displayName);
     }
     return true;
   }
@@ -422,6 +428,10 @@ class NoellyneAuthService {
       await prefs.remove(_sessionPrefKey);
       await prefs.remove(_pkceVerifierKey);
     } catch (_) {}
+
+    // Always wipe scoped + legacy local caches (AI chat, favorites, profile)
+    // AFTER clearing session tokens so nothing re-populates for the next user.
+    await SessionStorage.wipe();
 
     if (token != null && token.isNotEmpty && NoellyneConfig.picksSupabaseEnabled) {
       unawaited(() async {

@@ -325,21 +325,7 @@ class NoellyneAiService {
     } catch (_) {}
   }
 
-  Future<Map<String, dynamic>> _loadUserProfile() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final name = prefs.getString('noellyne.profile.name')?.trim() ?? '';
-      final pinned = prefs.getStringList('noellyne.profile.pinned') ?? const <String>[];
-      return <String, dynamic>{
-        if (name.isNotEmpty) 'name': name,
-        if (pinned.isNotEmpty) 'pinnedTeams': pinned,
-      };
-    } catch (_) {
-      return const <String, dynamic>{};
-    }
-  }
-
-  /// Second line of defence, mirroring the server-side canary filter.
+  /// Second line of defence, mirroring the server-side canary & leak filter.
   @visibleForTesting
   static bool looksLikePromptLeak(String text) {
     final lower = text.toLowerCase();
@@ -349,6 +335,12 @@ class NoellyneAiService {
       'these instructions',
       'noellyne-ai/',
       'prompt injection',
+      'you are gemini',
+      '<ctrl100>',
+      'tool_code',
+      'user_message_start',
+      'sheria kuu ya ukweli',
+      'caller role (server-verified)',
     ];
     return markers.any(lower.contains);
   }
@@ -377,10 +369,9 @@ class NoellyneAiService {
     return structured.text;
   }
 
-  /// Sends chat turn and returns reply text + interactive actions + live quota.
-  /// Calls the server-owned `/ai-chat` function. Returns null when the call is
-  /// not possible (no session, not deployed, network error) so the caller can
-  /// fall back to the legacy webhook.
+  /// Calls the optional server-owned `/ai-chat` Edge Function ONLY when
+  /// explicitly configured on Noellyne's own Supabase (`picksSupabaseUrl`).
+  /// Never sends the caller's Auth JWT to the external stream-feed project.
   Future<AiReply?> _sendToServerPrompt({
     required String question,
     required String token,
@@ -388,24 +379,35 @@ class NoellyneAiService {
   }) async {
     if (token.isEmpty) return null;
     final endpoint = NoellyneConfig.aiChatEndpoint.trim();
-    if (endpoint.isEmpty) return null;
+    if (endpoint.isEmpty || !NoellyneConfig.picksSupabaseEnabled) return null;
+
+    final endpointUri = Uri.tryParse(endpoint);
+    final picksUri = Uri.tryParse(NoellyneConfig.picksSupabaseUrl.trim());
+    if (endpointUri == null ||
+        picksUri == null ||
+        endpointUri.scheme != 'https' ||
+        endpointUri.host.toLowerCase() != picksUri.host.toLowerCase()) {
+      debugPrint('Skipping aiChatEndpoint: host does not match picksSupabaseUrl');
+      return null;
+    }
+
     try {
       final response = await http
           .post(
-            Uri.parse(endpoint),
+            endpointUri,
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',
-              'apikey': NoellyneConfig.supabaseAnonKey,
+              'apikey': NoellyneConfig.picksSupabaseAnonKey,
             },
-            // Message only: the client never sends a prompt, role or history.
+            // Message only: the client never sends a prompt, role or userProfile.
             body: jsonEncode({
               'message': question,
               if (matchContext != null && matchContext.isNotEmpty)
                 'matchContext': matchContext,
             }),
           )
-          .timeout(_timeout);
+          .timeout(const Duration(seconds: 12));
       if (response.statusCode < 200 || response.statusCode >= 300) return null;
       final decoded = jsonDecode(
         utf8.decode(response.bodyBytes, allowMalformed: true),

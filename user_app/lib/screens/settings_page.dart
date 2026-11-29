@@ -25,8 +25,10 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  static const _kName = 'noellyne.profile.name';
-  static const _kPinned = 'noellyne.profile.pinned';
+  static const _kName = 'profile_name';
+  static const _kPinned = 'profile_pinned';
+  static const _kLegacyName = 'noellyne.profile.name';
+  static const _kLegacyPinned = 'noellyne.profile.pinned';
   static const _kReminders = 'noellyne.alerts.reminders';
   static const _kLead = 'noellyne.alerts.lead';
   static const _kGoals = 'noellyne.alerts.goals';
@@ -40,15 +42,32 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    NoellyneAuthService.instance.user.addListener(_onAuthChanged);
     _load();
   }
+
+  @override
+  void dispose() {
+    NoellyneAuthService.instance.user.removeListener(_onAuthChanged);
+    super.dispose();
+  }
+
+  void _onAuthChanged() {
+    if (mounted) _load();
+  }
+
+  String _storageKey(String key) =>
+      (key == _kName || key == _kPinned) ? SessionStorage.key(key) : key;
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
+    final legacy = SessionStorage.scope == 'anon';
     setState(() {
-      _prefs[_kName] = prefs.getString(_kName) ?? '';
-      _prefs[_kPinned] = prefs.getStringList(_kPinned) ?? <String>[];
+      _prefs[_kName] = prefs.getString(_storageKey(_kName)) ??
+          (legacy ? (prefs.getString(_kLegacyName) ?? '') : '');
+      _prefs[_kPinned] = prefs.getStringList(_storageKey(_kPinned)) ??
+          (legacy ? (prefs.getStringList(_kLegacyPinned) ?? <String>[]) : <String>[]);
       _prefs[_kReminders] = prefs.getBool(_kReminders) ?? true;
       _prefs[_kLead] = prefs.getInt(_kLead) ?? 30;
       _prefs[_kGoals] = prefs.getBool(_kGoals) ?? true;
@@ -62,10 +81,11 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _set(String key, Object value) async {
     setState(() => _prefs[key] = value);
     final prefs = await SharedPreferences.getInstance();
-    if (value is bool) await prefs.setBool(key, value);
-    if (value is int) await prefs.setInt(key, value);
-    if (value is String) await prefs.setString(key, value);
-    if (value is List<String>) await prefs.setStringList(key, value);
+    final targetKey = _storageKey(key);
+    if (value is bool) await prefs.setBool(targetKey, value);
+    if (value is int) await prefs.setInt(targetKey, value);
+    if (value is String) await prefs.setString(targetKey, value);
+    if (value is List<String>) await prefs.setStringList(targetKey, value);
   }
 
   String get _name => (_prefs[_kName] as String? ?? '').trim();
