@@ -39,7 +39,7 @@ class AdminWebSourceCache {
 
   static void bindUser(String? userId) {
     // Clearing must happen on every platform: on Android the cache is inert,
-    // but the bound identity still gates later reads and must never survive a
+    // but the bound identity still gates later reads and must not survive a
     // logout.
     if (_userId == userId) return;
     clear();

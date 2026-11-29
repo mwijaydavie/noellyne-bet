@@ -15,19 +15,17 @@ class ChannelLibrary {
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      // Scoped per account; the legacy unscoped lists are only read once so an
-      // existing install keeps its pins, and are never written again.
-      final favKey = SessionStorage.key('channel_favorites_v1');
-      final recentKey = SessionStorage.key('channel_recent_v1');
+      // Scoped per account; legacy unscoped lists are read once for `anon`.
+      final legacy = SessionStorage.scope == 'anon';
       favorites.addAll(
-        prefs.getStringList(favKey) ??
-            (SessionStorage.scope == 'anon'
+        prefs.getStringList(SessionStorage.key('channel_favorites_v1')) ??
+            (legacy
                 ? prefs.getStringList('nca_channel_favorites_v1') ?? const []
                 : const []),
       );
       recent.addAll(
-        (prefs.getStringList(recentKey) ??
-                (SessionStorage.scope == 'anon'
+        (prefs.getStringList(SessionStorage.key('channel_recent_v1')) ??
+                (legacy
                     ? prefs.getStringList('nca_channel_recent_v1') ?? const []
                     : const []))
             .take(30),

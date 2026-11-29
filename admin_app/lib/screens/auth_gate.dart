@@ -47,9 +47,9 @@ class _AuthGateState extends State<AuthGate> {
       // Invalidate cache/session state immediately, then close ALL private
       // routes (including picker pages and dialogs) after this frame.
       _observedUserId = userId;
-      // Runs on Android/desktop too: caches, TV guide, scoped preferences and
-      // the AI session are all bound to (and wiped with) the identity.
+      // Cross-platform wipe: caches, TV guide, scoped prefs, AI session.
       unawaited(AdminSessionGuard.onIdentityChanged(userId));
+      _bindWebCache(userId);
       _checkedUserId = null;
       _accessFuture = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -65,8 +65,9 @@ class _AuthGateState extends State<AuthGate> {
     super.dispose();
   }
 
-  // Kept for the web-only UI snapshot: the actual privacy wipe happens in
-  // AdminSessionGuard on every platform.
+  // Account switch, explicit logout and expired sessions always drop the
+  // private in-memory provider cache and shared guide, including in-flight
+  // results that might otherwise leak into another Admin's tab.
   void _bindWebCache(String? userId) {
     if (!kIsWeb || _cacheBoundUser == userId) return;
     _cacheBoundUser = userId;
@@ -111,13 +112,15 @@ class _AuthGateState extends State<AuthGate> {
       builder: (context, snapshot) {
         final session = Supabase.instance.client.auth.currentSession;
         if (session == null) {
-          _bindWebCache(null);
+          unawaited(AdminSessionGuard.onIdentityChanged(null));
+      _bindWebCache(null);
           _checkedUserId = null;
           _accessFuture = null;
           return const LoginPage();
         }
 
         final userId = session.user.id;
+        unawaited(AdminSessionGuard.onIdentityChanged(userId));
         _bindWebCache(userId);
         _ensureCheck(userId);
 

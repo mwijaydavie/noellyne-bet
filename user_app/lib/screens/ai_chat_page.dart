@@ -2,19 +2,29 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_theme.dart';
 import '../design/noellyne_ui.dart';
-import '../noellyne_config.dart';
 import '../services/noellyne_ai_service.dart';
+import '../services/noellyne_auth_service.dart';
+import 'daily_picks_page.dart';
+import 'home_page.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Noellyne AI — a real chat view over the n8n betting brain, with an offline
 /// fallback so it never looks broken when the webhook isn't wired yet.
 class AiChatPage extends StatefulWidget {
-  const AiChatPage({super.key, this.onOpenPicks});
+  const AiChatPage({
+    super.key,
+    this.onOpenPicks,
+    this.initialPrompt,
+    this.matchContext,
+  });
 
   final VoidCallback? onOpenPicks;
+  final String? initialPrompt;
+  final Map<String, dynamic>? matchContext;
 
   @override
   State<AiChatPage> createState() => _AiChatPageState();
@@ -27,72 +37,95 @@ class _AiChatPageState extends State<AiChatPage> {
   final _messages = <AiMessage>[];
   bool _sending = false;
 
-  /// Identity the visible thread belongs to. A sign-out or account switch wipes
-  /// the transcript before the next account can see a single line of it.
-  String? _sessionUserId;
-  StreamSubscription<AuthState>? _authChanges;
-
   // Typewriter: AI replies stream in character-by-character.
   Timer? _typer;
   int _typingIndex = -1;
   int _typingChars = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    _bindSession();
-    _messages.add(
-      AiMessage(
-        'Karibu 👋 Mimi ni Noellyne AI.\n'
-        'Niulize kuhusu football, NBA, au mgao wa mtaji — '
-        'mfano "Nina 20,000 leo".',
+  static AiMessage _welcomeMessage() => AiMessage(
+        'Karibu! Mimi ni Noellyne AI.\n'
+        'Niulize kuhusu picks za football, NBA, matokeo, Altraware Technology, '
+        'au mgao wa mtaji — mfano "Nina 20,000 leo".',
         fromUser: false,
-      ),
-    );
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _startTyping(_messages.length - 1);
-    });
-  }
+      );
 
+  StreamSubscription<AuthState>? _authChanges;
+  String? _sessionUserId;
+
+  /// A sign-out or account switch wipes the transcript (memory **and** the
+  /// per-user local cache) before another account can read it.
   void _bindSession() {
     try {
       final auth = Supabase.instance.client.auth;
       _sessionUserId = auth.currentSession?.user.id;
-      _authChanges = auth.onAuthStateChange.listen((state) {
+      _authChanges = auth.onAuthStateChange.listen((state) async {
         final next = state.event == AuthChangeEvent.signedOut
             ? null
             : Supabase.instance.client.auth.currentSession?.user.id;
         if (next == _sessionUserId) return;
         _sessionUserId = next;
+        await _service.clearHistory();
+        NoellyneAiService.resetSession();
         if (!mounted) return;
-        _resetThread();
+        _typer?.cancel();
+        setState(() {
+          _messages
+            ..clear()
+            ..add(_welcomeMessage());
+          _sending = false;
+          _typingIndex = -1;
+          _typingChars = 0;
+        });
       });
     } catch (_) {
-      // Supabase disabled in this build: the thread is memory-only anyway.
+      // Supabase disabled: nothing private is persisted.
     }
   }
 
-  void _resetThread() {
+  @override
+  void initState() {
+    super.initState();
+    _bindSession();
+    _messages.add(_welcomeMessage());
+    unawaited(_restoreAndInit());
+  }
+
+  Future<void> _restoreAndInit() async {
+    final saved = await _service.loadHistory();
+    if (!mounted) return;
+    if (saved.isNotEmpty) {
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(saved);
+      });
+      _scrollToEnd();
+    }
+    final preset = widget.initialPrompt?.trim() ?? '';
+    if (preset.isNotEmpty) {
+      await _send(preset);
+    } else if (saved.isEmpty) {
+      _startTyping(_messages.length - 1);
+    }
+  }
+
+  Future<void> _clearConversation() async {
+    HapticFeedback.lightImpact();
     _typer?.cancel();
-    NoellyneAiService.resetSession();
+    await _service.clearHistory();
+    if (!mounted) return;
     setState(() {
-      _sending = false;
       _typingIndex = -1;
       _typingChars = 0;
       _messages
         ..clear()
-        ..add(
-          AiMessage(
-            'Karibu 👋 Mimi ni Noellyne AI.\n'
-            'Niulize kuhusu football, NBA, au mgao wa mtaji — '
-            'mfano "Nina 20,000 leo".',
-            fromUser: false,
-          ),
-        );
+        ..add(_welcomeMessage());
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _startTyping(_messages.length - 1);
-    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Mazungumzo mapya yameanza')),
+      );
   }
 
   /// Reveals [index] character by character, then settles on the full text.
@@ -141,10 +174,9 @@ class _AiChatPageState extends State<AiChatPage> {
 
   @override
   void dispose() {
-    _typer?.cancel();
     _authChanges?.cancel();
-    // Never keep another account's transcript alive after leaving the screen.
     _messages.clear();
+    _typer?.cancel();
     _controller.dispose();
     _scroll.dispose();
     super.dispose();
@@ -173,16 +205,70 @@ class _AiChatPageState extends State<AiChatPage> {
     });
     _scrollToEnd();
 
-    final reply = await _service.send(_messages);
+    final reply = await _service.sendStructured(
+      _messages,
+      matchContext: widget.matchContext,
+    );
 
     if (!mounted) return;
     setState(() {
       _messages.removeWhere((m) => m.pending);
-      _messages.add(AiMessage(reply, fromUser: false));
+      _messages.add(
+        AiMessage(
+          reply.text,
+          fromUser: false,
+          actions: reply.actions,
+        ),
+      );
       _sending = false;
     });
+    unawaited(_service.saveHistory(_messages));
     _scrollToEnd();
     _startTyping(_messages.length - 1);
+  }
+
+  Future<void> _handleAction(AiAction action) async {
+    HapticFeedback.lightImpact();
+    switch (action.type) {
+      case 'sign_in':
+        await NoellyneAuthService.instance.signInWithGoogle();
+      case 'open_picks':
+      case 'open_results':
+        if (widget.onOpenPicks != null) {
+          widget.onOpenPicks!.call();
+        } else if (mounted) {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const DailyPicksPage()),
+          );
+        }
+      case 'open_watch':
+        final sid = action.streamId?.trim() ?? '';
+        if (mounted) {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => HomePage(initialMatchId: sid.isEmpty ? null : sid),
+            ),
+          );
+        }
+      case 'copy_text':
+        final txt = action.text?.trim() ?? '';
+        if (txt.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: txt));
+          if (!mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('Copied to clipboard')),
+            );
+        }
+      case 'open_url':
+        final raw = action.url?.trim() ?? '';
+        final uri = Uri.tryParse(raw);
+        if (uri != null &&
+            (uri.scheme == 'https' || uri.scheme == 'http')) {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        }
+    }
   }
 
   @override
@@ -229,36 +315,81 @@ class _AiChatPageState extends State<AiChatPage> {
                     color: scheme.onSurface,
                   ),
                 ),
-                Row(
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: _service.isConfigured
-                            ? const Color(0xFF2FBF71)
-                            : NoellyneColors.glowDeep,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      _service.isConfigured
-                          ? 'n8n connected'
-                          : 'offline brain · add webhook',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+                ValueListenableBuilder<NoellyneUser?>(
+                  valueListenable: NoellyneAuthService.instance.user,
+                  builder: (context, account, _) {
+                    return ValueListenableBuilder<AiQuota?>(
+                      valueListenable: NoellyneAiService.quota,
+                      builder: (context, quota, _) {
+                        String statusLabel;
+                        if (!_service.isConfigured) {
+                          statusLabel = 'offline brain · add webhook';
+                        } else if (account?.isVipOwner == true ||
+                            quota?.unlimited == true) {
+                          statusLabel = 'VIP Unlimited · Noellyne AI';
+                        } else if (quota != null && quota.limit > 0) {
+                          statusLabel = account == null
+                              ? 'Guest · ${quota.remaining}/${quota.limit} free left today'
+                              : 'Member · ${quota.remaining}/${quota.limit} left today';
+                        } else {
+                          statusLabel = account == null
+                              ? 'Guest · 3 free chats/day'
+                              : 'Member · 10 chats/day';
+                        }
+                        return Row(
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _service.isConfigured
+                                    ? NoellyneColors.winDark
+                                    : NoellyneColors.glowDeep,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              statusLabel,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: account?.isVipOwner == true
+                                    ? NoellyneColors.winDark
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    );
+                  },
                 ),
               ],
             ),
           ],
         ),
         actions: [
+          if (_messages.length > 1)
+            IconButton(
+              onPressed: _sending ? null : _clearConversation,
+              icon: const Icon(Icons.add_comment_outlined, size: 19),
+              tooltip: 'New chat',
+            ),
+          ValueListenableBuilder<NoellyneUser?>(
+            valueListenable: NoellyneAuthService.instance.user,
+            builder: (context, account, _) {
+              if (account != null) return const SizedBox.shrink();
+              return IconButton(
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  NoellyneAuthService.instance.signInWithGoogle();
+                },
+                icon: const Icon(Icons.login_rounded, size: 19),
+                tooltip: 'Sign in with Google',
+              );
+            },
+          ),
           if (widget.onOpenPicks != null)
             TextButton.icon(
               onPressed: widget.onOpenPicks,
@@ -283,6 +414,7 @@ class _AiChatPageState extends State<AiChatPage> {
                     typing: i == _typingIndex,
                     visibleChars: i == _typingIndex ? _typingChars : null,
                     onTapWhileTyping: _finishTyping,
+                    onAction: _handleAction,
                   );
                 },
               ),
@@ -309,12 +441,23 @@ class _Bubble extends StatelessWidget {
     this.typing = false,
     this.visibleChars,
     this.onTapWhileTyping,
+    this.onAction,
   });
 
   final AiMessage message;
   final bool typing;
   final int? visibleChars;
   final VoidCallback? onTapWhileTyping;
+  final ValueChanged<AiAction>? onAction;
+
+  IconData _iconFor(String type) => switch (type) {
+        'sign_in' => Icons.login_rounded,
+        'open_picks' => Icons.receipt_long_rounded,
+        'open_results' => Icons.analytics_outlined,
+        'open_watch' => Icons.play_arrow_rounded,
+        'copy_text' => Icons.copy_all_rounded,
+        _ => Icons.open_in_new_rounded,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -350,66 +493,114 @@ class _Bubble extends StatelessWidget {
       ),
       child: Align(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: GestureDetector(
-          onTap: typing ? onTapWhileTyping : null,
-          onLongPress: () async {
-            await Clipboard.setData(ClipboardData(text: message.text));
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context)
-              ..hideCurrentSnackBar()
-              ..showSnackBar(
-                const SnackBar(content: Text('Message copied')),
-              );
-          },
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
-            decoration: BoxDecoration(
-              color: mine
-                  ? (dark ? NoellyneColors.glowDark : NoellyneColors.ink)
-                  : (dark ? NoellyneColors.innerDark : NoellyneColors.innerLight),
-              borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(20),
-                topRight: const Radius.circular(20),
-                bottomLeft: Radius.circular(mine ? 20 : 6),
-                bottomRight: Radius.circular(mine ? 6 : 20),
-              ),
-              border: Border.all(
-                color: dark
-                    ? NoellyneColors.glassBorderDark
-                    : const Color(0x88FFFFFF),
+        child: Column(
+          crossAxisAlignment:
+              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [
+            GestureDetector(
+              onTap: typing ? onTapWhileTyping : null,
+              onLongPress: () async {
+                await Clipboard.setData(ClipboardData(text: message.text));
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    const SnackBar(content: Text('Message copied')),
+                  );
+              },
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+                decoration: BoxDecoration(
+                  color: mine
+                      ? (dark ? NoellyneColors.glowDark : NoellyneColors.ink)
+                      : (dark
+                          ? NoellyneColors.innerDark
+                          : NoellyneColors.innerLight),
+                  borderRadius: BorderRadius.only(
+                    topLeft: const Radius.circular(20),
+                    topRight: const Radius.circular(20),
+                    bottomLeft: Radius.circular(mine ? 20 : 6),
+                    bottomRight: Radius.circular(mine ? 6 : 20),
+                  ),
+                  border: Border.all(
+                    color: dark
+                        ? NoellyneColors.glassBorderDark
+                        : const Color(0x88FFFFFF),
+                  ),
+                ),
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: visibleChars == null
+                            ? message.text
+                            : message.text.substring(
+                                0,
+                                visibleChars!
+                                    .clamp(0, message.text.length)
+                                    .toInt(),
+                              ),
+                      ),
+                      if (typing)
+                        TextSpan(
+                          text: '▍',
+                          style: TextStyle(
+                            color: NoellyneColors.glowDeep,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                    ],
+                  ),
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.42,
+                    fontWeight: FontWeight.w500,
+                    color: mine
+                        ? (dark ? NoellyneColors.ink : Colors.white)
+                        : scheme.onSurface,
+                  ),
+                ),
               ),
             ),
-            child: Text.rich(
-              TextSpan(
+            if (!mine && !typing && message.actions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
-                  TextSpan(
-                    text: visibleChars == null
-                        ? message.text
-                        : message.text.substring(
-                            0,
-                            visibleChars!.clamp(0, message.text.length).toInt(),
-                          ),
-                  ),
-                  if (typing)
-                    TextSpan(
-                      text: '▍',
-                      style: TextStyle(
-                        color: NoellyneColors.glowDeep,
-                        fontWeight: FontWeight.w700,
+                  for (final act in message.actions)
+                    ActionChip(
+                      avatar: Icon(
+                        _iconFor(act.type),
+                        size: 15,
+                        color: act.type == 'sign_in'
+                            ? Colors.white
+                            : NoellyneColors.glowDeep,
                       ),
+                      label: Text(
+                        act.label,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: act.type == 'sign_in'
+                              ? Colors.white
+                              : scheme.onSurface,
+                        ),
+                      ),
+                      backgroundColor: act.type == 'sign_in'
+                          ? NoellyneColors.glowDeep
+                          : (dark
+                              ? NoellyneColors.innerDark
+                              : NoellyneColors.innerLight),
+                      side: BorderSide(
+                        color: NoellyneColors.glowDeep.withValues(alpha: .35),
+                      ),
+                      onPressed: onAction == null ? null : () => onAction!(act),
                     ),
                 ],
               ),
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.42,
-                fontWeight: FontWeight.w500,
-                color: mine
-                    ? (dark ? NoellyneColors.ink : Colors.white)
-                    : scheme.onSurface,
-              ),
-            ),
-          ),
+            ],
+          ],
         ),
       ),
     );

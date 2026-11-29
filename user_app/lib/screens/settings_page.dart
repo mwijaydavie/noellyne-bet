@@ -5,12 +5,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../app_theme.dart';
 import '../app_update_service.dart';
 import '../channel_library.dart';
-import '../session_storage.dart';
 import '../design/noellyne_skeleton.dart';
 import '../design/noellyne_ui.dart';
 import '../noellyne_config.dart';
+import '../services/daily_picks_repository.dart';
+import '../services/noellyne_auth_service.dart';
+import '../services/noellyne_push_service.dart';
 import '../widgets/theme_mode_button.dart';
 import 'reminders_page.dart';
+import '../session_storage.dart';
 
 /// Dedicated settings screen: profile, reminders, notifications, pinned teams,
 /// appearance, updates and data hygiene. No legacy branding anywhere.
@@ -28,6 +31,8 @@ class _SettingsPageState extends State<SettingsPage> {
   static const _kLead = 'noellyne.alerts.lead';
   static const _kGoals = 'noellyne.alerts.goals';
   static const _kPinnedOnly = 'noellyne.alerts.pinnedOnly';
+  static const _kPushPicks = NoellynePushService.prefPicksKey;
+  static const _kPushResults = NoellynePushService.prefResultsKey;
 
   final _prefs = <String, Object>{};
   bool _loading = true;
@@ -48,6 +53,8 @@ class _SettingsPageState extends State<SettingsPage> {
       _prefs[_kLead] = prefs.getInt(_kLead) ?? 30;
       _prefs[_kGoals] = prefs.getBool(_kGoals) ?? true;
       _prefs[_kPinnedOnly] = prefs.getBool(_kPinnedOnly) ?? false;
+      _prefs[_kPushPicks] = prefs.getBool(_kPushPicks) ?? true;
+      _prefs[_kPushResults] = prefs.getBool(_kPushResults) ?? true;
       _loading = false;
     });
   }
@@ -67,6 +74,8 @@ class _SettingsPageState extends State<SettingsPage> {
   int get _lead => _prefs[_kLead] as int? ?? 30;
   bool get _goals => _prefs[_kGoals] as bool? ?? true;
   bool get _pinnedOnly => _prefs[_kPinnedOnly] as bool? ?? false;
+  bool get _pushPicks => _prefs[_kPushPicks] as bool? ?? true;
+  bool get _pushResults => _prefs[_kPushResults] as bool? ?? true;
 
   Future<void> _editName() async {
     final controller = TextEditingController(text: _name);
@@ -168,10 +177,12 @@ class _SettingsPageState extends State<SettingsPage> {
     await prefs.remove(SessionStorage.key('channel_recent_v1'));
     await prefs.remove('nca_channel_favorites_v1');
     await prefs.remove('nca_channel_recent_v1');
+    await prefs.remove('noellyne_daily_picks_board_v1');
+    DailyPicksRepository.clearCache();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Channel data cleared')));
+      ..showSnackBar(const SnackBar(content: Text('Cached data cleared')));
   }
 
   @override
@@ -192,6 +203,8 @@ class _SettingsPageState extends State<SettingsPage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 32),
                 children: [
+                  const _AccountCard(),
+                  const SizedBox(height: 12),
                   _ProfileCard(
                     name: _name,
                     pinned: _pinned,
@@ -243,6 +256,32 @@ class _SettingsPageState extends State<SettingsPage> {
                           secondary: const _TileIcon(
                             Icons.sports_soccer_rounded,
                           ),
+                        ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        SwitchListTile.adaptive(
+                          value: _pushPicks,
+                          onChanged: (v) async {
+                            setState(() => _prefs[_kPushPicks] = v);
+                            await NoellynePushService.instance.setPicksAlerts(v);
+                          },
+                          title: const _TileTitle('Daily Picks push alerts'),
+                          subtitle: const _TileSub(
+                            'Instant phone alert when Football & NBA picks drop',
+                          ),
+                          secondary: const _TileIcon(Icons.campaign_rounded),
+                        ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        SwitchListTile.adaptive(
+                          value: _pushResults,
+                          onChanged: (v) async {
+                            setState(() => _prefs[_kPushResults] = v);
+                            await NoellynePushService.instance.setResultsAlerts(v);
+                          },
+                          title: const _TileTitle('Winning results alerts'),
+                          subtitle: const _TileSub(
+                            'Celebrate instantly when settled picks win',
+                          ),
+                          secondary: const _TileIcon(Icons.emoji_events_rounded),
                         ),
                         const Divider(height: 1, indent: 16, endIndent: 16),
                         SwitchListTile.adaptive(
@@ -309,9 +348,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         const Divider(height: 1, indent: 16, endIndent: 16),
                         ListTile(
                           leading: const _TileIcon(Icons.cleaning_services_rounded),
-                          title: const _TileTitle('Clear channel data'),
+                          title: const _TileTitle('Clear cached data'),
                           subtitle: const _TileSub(
-                            'Favorites and recent channels on this device',
+                            'Favorites, recent channels and cached picks',
                           ),
                           trailing: const Icon(Icons.chevron_right_rounded),
                           onTap: _clearData,
@@ -326,27 +365,33 @@ class _SettingsPageState extends State<SettingsPage> {
                       children: [
                         ListTile(
                           leading: const _TileIcon(Icons.dns_rounded),
-                          title: const _TileTitle('Backend'),
+                          title: const _TileTitle('Stream backend'),
                           subtitle: _TileSub(NoellyneConfig.supabaseLabel),
+                        ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        ListTile(
+                          leading: const _TileIcon(Icons.receipt_long_rounded),
+                          title: const _TileTitle('Picks & ROI database'),
+                          subtitle: _TileSub(NoellyneConfig.picksSupabaseLabel),
                         ),
                         const Divider(height: 1, indent: 16, endIndent: 16),
                         ListTile(
                           leading: const _TileIcon(Icons.bolt_rounded),
                           title: const _TileTitle('AI engine'),
                           subtitle: _TileSub(
-                            NoellyneConfig.aiChatEndpoint.trim().isEmpty
-                                ? 'Offline brain (no server endpoint)'
-                                : 'Server-owned prompt · JWT verified',
+                            NoellyneConfig.aiChatWebhook.trim().isEmpty
+                                ? 'Offline brain (add AI_CHAT_WEBHOOK)'
+                                : 'Noellyne AI live · n8n webhook',
                           ),
                         ),
                         const Divider(height: 1, indent: 16, endIndent: 16),
                         ListTile(
                           leading: const _TileIcon(Icons.info_outline_rounded),
-                          title: const _TileTitle('Noellyne Bet'),
+                          title: const _TileTitle('Noellyne'),
                           subtitle: _TileSub(
                             dark
-                                ? 'Viewer · dark theme'
-                                : 'Viewer · light theme',
+                                ? 'Sports & AI · dark theme'
+                                : 'Sports & AI · light theme',
                           ),
                           trailing: Text(
                             '10.0.0',
@@ -363,7 +408,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 18),
                   Center(
                     child: Text(
-                      'Noellyne Bet · made for match day',
+                      'Noellyne · Altraware Technology',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -374,6 +419,200 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+class _AccountCard extends StatelessWidget {
+  const _AccountCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final auth = NoellyneAuthService.instance;
+
+    return ValueListenableBuilder<NoellyneUser?>(
+      valueListenable: auth.user,
+      builder: (context, account, _) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: auth.busy,
+          builder: (context, busy, _) {
+            return ValueListenableBuilder<String?>(
+              valueListenable: auth.lastError,
+              builder: (context, err, _) {
+                if (account == null) {
+                  return GlassCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const _TileIcon(Icons.verified_user_outlined),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Noellyne Account',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: scheme.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Sign in with Google for 10 AI chats/day (up from 3)',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (err != null && err.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            err,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.error,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () {
+                                  HapticFeedback.lightImpact();
+                                  auth.signInWithGoogle();
+                                },
+                          icon: busy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.login_rounded, size: 18),
+                          label: Text(
+                            busy ? 'Opening Google...' : 'Sign in with Google',
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                final isVip = account.isVipOwner;
+                return GlassCard(
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: (isVip
+                                  ? NoellyneColors.winDark
+                                  : NoellyneColors.glowDeep)
+                              .withValues(alpha: .16),
+                        ),
+                        child: Icon(
+                          isVip
+                              ? Icons.verified_rounded
+                              : Icons.account_circle_rounded,
+                          size: 24,
+                          color: isVip
+                              ? NoellyneColors.winDark
+                              : NoellyneColors.glowDeep,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    account.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: scheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: (isVip
+                                            ? NoellyneColors.winDark
+                                            : NoellyneColors.glowDeep)
+                                        .withValues(alpha: .16),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    isVip ? 'VIP UNLIMITED' : 'MEMBER',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: .5,
+                                      color: isVip
+                                          ? NoellyneColors.winDark
+                                          : NoellyneColors.glowDeep,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              account.email,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          auth.signOut();
+                        },
+                        child: const Text('Sign out'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 }

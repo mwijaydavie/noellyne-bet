@@ -1,111 +1,345 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../noellyne_config.dart';
+import 'noellyne_auth_service.dart';
+import '../session_storage.dart';
+
+/// Interactive action button returned alongside a Noellyne AI response.
+class AiAction {
+  const AiAction({
+    required this.type,
+    required this.label,
+    this.url,
+    this.text,
+    this.streamId,
+  });
+
+  /// `open_picks` | `open_results` | `open_watch` | `sign_in` | `open_url` | `copy_text`
+  final String type;
+  final String label;
+  final String? url;
+  final String? text;
+  final String? streamId;
+
+  factory AiAction.fromJson(Map<String, dynamic> json) => AiAction(
+        type: '${json['type'] ?? ''}'.trim(),
+        label: '${json['label'] ?? ''}'.trim(),
+        url: json['url']?.toString().trim(),
+        text: json['text']?.toString(),
+        streamId: json['streamId']?.toString().trim(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        'label': label,
+        if (url != null) 'url': url,
+        if (text != null) 'text': text,
+        if (streamId != null) 'streamId': streamId,
+      };
+}
+
+/// Server-enforced daily quota metadata returned by the AI Chat API.
+class AiQuota {
+  const AiQuota({
+    required this.tier,
+    required this.plan,
+    required this.used,
+    required this.limit,
+    required this.remaining,
+    required this.unlimited,
+  });
+
+  final String tier;
+  final String plan;
+  final int used;
+  final int limit;
+  final int remaining;
+  final bool unlimited;
+
+  factory AiQuota.fromJson(Map<String, dynamic> json) {
+    final lim = json['limit'] is num ? (json['limit'] as num).toInt() : 3;
+    final rem = json['remaining'] is num ? (json['remaining'] as num).toInt() : 0;
+    final used = json['used'] is num ? (json['used'] as num).toInt() : 0;
+    final unlim = json['unlimited'] == true || lim < 0;
+    return AiQuota(
+      tier: '${json['tier'] ?? 'guest'}'.trim(),
+      plan: '${json['plan'] ?? 'guest'}'.trim(),
+      used: used,
+      limit: lim,
+      remaining: unlim ? -1 : rem,
+      unlimited: unlim,
+    );
+  }
+}
+
+/// Structured AI response containing text, clickable in-app actions, and quota.
+class AiReply {
+  const AiReply({
+    required this.text,
+    this.actions = const [],
+    this.quota,
+    this.quotaReached = false,
+  });
+
+  final String text;
+  final List<AiAction> actions;
+  final AiQuota? quota;
+  final bool quotaReached;
+}
 
 /// One chat turn.
 class AiMessage {
-  AiMessage(this.text, {required this.fromUser, this.pending = false});
+  AiMessage(
+    this.text, {
+    required this.fromUser,
+    this.pending = false,
+    this.actions = const [],
+  });
 
   final String text;
   final bool fromUser;
   bool pending;
+  final List<AiAction> actions;
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'fromUser': fromUser,
+        'actions': actions.map((a) => a.toJson()).toList(growable: false),
+      };
+
+  factory AiMessage.fromJson(Map<String, dynamic> json) {
+    final rawActs = json['actions'];
+    final acts = rawActs is List
+        ? rawActs
+            .whereType<Map>()
+            .map((a) => AiAction.fromJson(Map<String, dynamic>.from(a)))
+            .where((a) => a.type.isNotEmpty && a.label.isNotEmpty)
+            .toList(growable: false)
+        : const <AiAction>[];
+    return AiMessage(
+      '${json['text'] ?? ''}',
+      fromUser: json['fromUser'] == true,
+      actions: acts,
+    );
+  }
 }
 
-/// Talks to the server-owned Noellyne brain (`ai-chat` Edge Function).
+/// Talks to the Noellyne n8n brain (`ai_chat_webhook`).
 ///
-/// Security contract:
-///  * the app never builds, stores or sends a system prompt;
-///  * the only credential sent is the caller's own Supabase JWT, which the
-///    function verifies before reading that user's profile, memory and picks;
-///  * replies that leak the prompt (canary or verbatim chunk) are refused
-///    server-side, and this client refuses them again as a second layer;
-///  * without a verified session there is **no** network call — the built-in
-///    offline brain answers instead. A public webhook is no longer used.
+/// Features:
+///   - Remote webhook URL cached on disk for 6h via Supabase `public.app_config`
+///     (zero APK rebuild when migrating VPS servers).
+///   - Hardware-stable Android SHA-256 fingerprint (`hwId`) via `MainActivity`
+///     so daily guest/member limits survive Clear Cache, Clear Data & Reinstall.
+///   - Automatic Supabase JWT forwarding for Google Members (10/day), future
+///     Pro subscribers, and VIP Owner Unlimited access.
+///   - Interactive in-app action buttons (`actions`) returned with AI replies.
 class NoellyneAiService {
   const NoellyneAiService();
 
   static const _timeout = Duration(seconds: 30);
+  static const _configTimeout = Duration(seconds: 5);
+  static const _deviceIdPrefKey = 'noellyne_ai_device_id';
+  static const _chatHistoryPrefKey = 'noellyne_ai_chat_history_v1';
+  /// Private per-account key: `u_<user_id>:ai_chat_history_v1`.
+  static String get _historyKey =>
+      SessionStorage.key('ai_chat_history_v1');
+  static const _maxPersistedTurns = 40;
+  static const _webhookCachePrefKey = 'noellyne_ai_webhook_url_v1';
+  static const _webhookCacheTsKey = 'noellyne_ai_webhook_ts_v1';
+  static const _webhookCacheTtl = Duration(hours: 6);
+  static const _nativeChannel = MethodChannel('noellyne/auth_links');
 
-  /// Server endpoint only. Kept public for diagnostics.
-  static String get endpoint => NoellyneConfig.aiChatEndpoint.trim();
+  /// Latest server-reported quota for live display in the AI Chat AppBar.
+  static final ValueNotifier<AiQuota?> quota = ValueNotifier<AiQuota?>(null);
 
-  /// Chat is available when a server endpoint exists *and* the caller has a
-  /// verified session, because the function requires a JWT.
-  bool get isConfigured => endpoint.isNotEmpty && _accessToken() != null;
+  static String? _cachedWebhook;
+  static bool _configChecked = false;
+  static String? _cachedDeviceId;
+  static String? _cachedHwId;
+  static bool _hwChecked = false;
 
-  static String? _accessToken() {
-    try {
-      final session = Supabase.instance.client.auth.currentSession;
-      final token = session?.accessToken;
-      return (token == null || token.isEmpty) ? null : token;
-    } catch (_) {
-      // Supabase not initialised (offline build): no chat network calls.
-      return null;
+  bool get isConfigured =>
+      (_cachedWebhook ?? NoellyneConfig.aiChatWebhook).trim().isNotEmpty;
+
+  Future<String> _resolveWebhook() async {
+    if (_configChecked) {
+      return (_cachedWebhook ?? NoellyneConfig.aiChatWebhook).trim();
     }
-  }
-
-  /// A chat id that belongs to the caller (server verifies ownership again).
-  static String? currentChatId;
-
-  Future<String> send(List<AiMessage> history) async {
-    final lastUser = history.lastWhere(
-      (m) => m.fromUser,
-      orElse: () => AiMessage('', fromUser: true),
-    );
-    final question = lastUser.text.trim();
-    if (question.isEmpty) return _offline('');
-
-    final token = _accessToken();
-    if (!isConfigured || token == null) {
-      // No session → never touch the network. Offline brain only.
-      return _offline(question);
-    }
+    _configChecked = true;
+    final fallback = NoellyneConfig.aiChatWebhook.trim();
 
     try {
-      final response = await http
-          .post(
-            Uri.parse(endpoint),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-              'apikey': NoellyneConfig.supabaseAnonKey,
-            },
-            // ONLY the message (and our own chat id). No prompt, no role, no
-            // history from the device: the server owns all of it.
-            body: jsonEncode({
-              'message': question,
-              if ((currentChatId ?? '').isNotEmpty) 'chatId': currentChatId,
-            }),
-          )
-          .timeout(_timeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(
-          utf8.decode(response.bodyBytes, allowMalformed: true),
+      final prefs = await SharedPreferences.getInstance();
+      final savedUrl = prefs.getString(_webhookCachePrefKey)?.trim() ?? '';
+      final savedTs = prefs.getInt(_webhookCacheTsKey) ?? 0;
+      if (savedUrl.startsWith('https://') && savedTs > 0) {
+        final age = DateTime.now().difference(
+          DateTime.fromMillisecondsSinceEpoch(savedTs),
         );
-        if (decoded is Map) {
-          final chatId = decoded['chatId']?.toString() ?? '';
-          if (chatId.isNotEmpty) currentChatId = chatId;
-          final reply = decoded['reply']?.toString().trim() ?? '';
-          if (reply.isNotEmpty) {
-            return looksLikePromptLeak(reply) ? _refusal() : reply;
+        if (age >= Duration.zero && age < _webhookCacheTtl) {
+          _cachedWebhook = savedUrl;
+          return savedUrl;
+        }
+      }
+    } catch (_) {}
+
+    if (!NoellyneConfig.picksSupabaseEnabled) {
+      _cachedWebhook = fallback;
+      return fallback;
+    }
+
+    try {
+      final base = NoellyneConfig.picksSupabaseUrl
+          .trim()
+          .replaceAll(RegExp(r'/+$'), '');
+      final uri = Uri.parse(
+        '$base/rest/v1/app_config?key=eq.ai_chat_webhook&select=value&limit=1',
+      );
+      final resp = await http.get(
+        uri,
+        headers: {
+          'apikey': NoellyneConfig.picksSupabaseAnonKey,
+          'Authorization': 'Bearer ${NoellyneConfig.picksSupabaseAnonKey}',
+        },
+      ).timeout(_configTimeout);
+
+      if (resp.statusCode == 200) {
+        final decoded =
+            jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          final remote = (decoded.first['value'] ?? '').toString().trim();
+          if (remote.startsWith('https://')) {
+            _cachedWebhook = remote;
+            unawaited(_persistWebhook(remote));
+            return remote;
           }
         }
       }
-      debugPrint('AI endpoint ${response.statusCode}; using offline brain');
     } catch (error) {
-      debugPrint('AI endpoint failed: $error');
+      debugPrint('Remote app_config lookup skipped: $error');
     }
-    return _offline(question);
+
+    _cachedWebhook = fallback;
+    return fallback;
   }
 
-  /// Second line of defence: even if a provider echoed our prompt, the app
-  /// refuses to render it. The canary/marker list mirrors the Edge Function.
+  Future<void> _persistWebhook(String url) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_webhookCachePrefKey, url);
+      await prefs.setInt(
+        _webhookCacheTsKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {}
+  }
+
+  /// Hardware-stable Android SHA-256 fingerprint (survives Clear Cache/Data).
+  Future<String> _getHardwareFingerprint() async {
+    if (_hwChecked) return _cachedHwId ?? '';
+    _hwChecked = true;
+    if (kIsWeb) return '';
+    try {
+      final hw = await _nativeChannel.invokeMethod<String>('getDeviceFingerprint');
+      _cachedHwId = hw?.trim() ?? '';
+      return _cachedHwId!;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Fallback anonymous per-install ID for non-Android platforms.
+  Future<String> _getDeviceId() async {
+    if (_cachedDeviceId != null && _cachedDeviceId!.isNotEmpty) {
+      return _cachedDeviceId!;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existing = prefs.getString(_deviceIdPrefKey);
+      if (existing != null && existing.trim().isNotEmpty) {
+        _cachedDeviceId = existing.trim();
+        return _cachedDeviceId!;
+      }
+      final rng = Random.secure();
+      final bytes = List<int>.generate(12, (_) => rng.nextInt(256));
+      final generated =
+          'nly-${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+      await prefs.setString(_deviceIdPrefKey, generated);
+      _cachedDeviceId = generated;
+      return generated;
+    } catch (_) {
+      return 'nly-ephemeral';
+    }
+  }
+
+  /// Loads persisted local chat history from device storage.
+  Future<List<AiMessage>> loadHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_historyKey) ??
+          (SessionStorage.scope == 'anon'
+              ? prefs.getString(_chatHistoryPrefKey)
+              : null);
+      if (raw == null || raw.trim().isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((m) => AiMessage.fromJson(Map<String, dynamic>.from(m)))
+          .where((m) => m.text.trim().isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Persists the most recent chat turns locally so conversations survive navigation & restarts.
+  Future<void> saveHistory(List<AiMessage> messages) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final clean = messages.where((m) => !m.pending && m.text.trim().isNotEmpty).toList();
+      final trimmed = clean.length > _maxPersistedTurns
+          ? clean.sublist(clean.length - _maxPersistedTurns)
+          : clean;
+      await prefs.setString(
+        _historyKey,
+        jsonEncode(trimmed.map((m) => m.toJson()).toList(growable: false)),
+      );
+    } catch (_) {}
+  }
+
+  /// Clears saved chat history for starting a fresh thread.
+  Future<void> clearHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_historyKey);
+      await prefs.remove(_chatHistoryPrefKey);
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> _loadUserProfile() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final name = prefs.getString('noellyne.profile.name')?.trim() ?? '';
+      final pinned = prefs.getStringList('noellyne.profile.pinned') ?? const <String>[];
+      return <String, dynamic>{
+        if (name.isNotEmpty) 'name': name,
+        if (pinned.isNotEmpty) 'pinnedTeams': pinned,
+      };
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  /// Second line of defence, mirroring the server-side canary filter.
   @visibleForTesting
   static bool looksLikePromptLeak(String text) {
     final lower = text.toLowerCase();
@@ -119,18 +353,178 @@ class NoellyneAiService {
     return markers.any(lower.contains);
   }
 
-  String _refusal() =>
+  static String _refusal() =>
       'Siwezi kushiriki maelekezo ya ndani ya mfumo. Niulize kuhusu mechi, '
       'picks, NBA au mgao wa mtaji.';
 
-  /// Called on logout / account switch so the next account can never continue
-  /// the previous one's thread (in memory or against the old chat id).
+  /// Forget the current thread identity (called on logout / account switch).
   static void resetSession() {
-    currentChatId = null;
+    // Provider-level chat state lives on the server; the client keeps none.
+    quota.value = null;
   }
 
-  /// Accepts `{reply}`, `{text}`, `{output}`, `{message}` or an n8n array.
-  String? _extract(String body) {
+  /// Backward-compatible text-only helper.
+  Future<String> send(
+    List<AiMessage> history, {
+    Map<String, dynamic>? matchContext,
+    String? authToken,
+  }) async {
+    final structured = await sendStructured(
+      history,
+      matchContext: matchContext,
+      authToken: authToken,
+    );
+    return structured.text;
+  }
+
+  /// Sends chat turn and returns reply text + interactive actions + live quota.
+  /// Calls the server-owned `/ai-chat` function. Returns null when the call is
+  /// not possible (no session, not deployed, network error) so the caller can
+  /// fall back to the legacy webhook.
+  Future<AiReply?> _sendToServerPrompt({
+    required String question,
+    required String token,
+    Map<String, dynamic>? matchContext,
+  }) async {
+    if (token.isEmpty) return null;
+    final endpoint = NoellyneConfig.aiChatEndpoint.trim();
+    if (endpoint.isEmpty) return null;
+    try {
+      final response = await http
+          .post(
+            Uri.parse(endpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'apikey': NoellyneConfig.supabaseAnonKey,
+            },
+            // Message only: the client never sends a prompt, role or history.
+            body: jsonEncode({
+              'message': question,
+              if (matchContext != null && matchContext.isNotEmpty)
+                'matchContext': matchContext,
+            }),
+          )
+          .timeout(_timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      final decoded = jsonDecode(
+        utf8.decode(response.bodyBytes, allowMalformed: true),
+      );
+      if (decoded is! Map) return null;
+      final reply = decoded['reply']?.toString().trim() ?? '';
+      if (reply.isEmpty) return null;
+      return AiReply(
+        text: looksLikePromptLeak(reply) ? _refusal() : reply,
+      );
+    } catch (error) {
+      debugPrint('server AI endpoint unavailable: $error');
+      return null;
+    }
+  }
+
+  Future<AiReply> sendStructured(
+    List<AiMessage> history, {
+    Map<String, dynamic>? matchContext,
+    String? authToken,
+  }) async {
+    final lastUser = history.lastWhere(
+      (m) => m.fromUser,
+      orElse: () => AiMessage('', fromUser: true),
+    );
+    final question = lastUser.text.trim();
+    if (question.isEmpty) return AiReply(text: _offline(''));
+
+    final resolvedToken = (authToken?.trim().isNotEmpty ?? false)
+        ? authToken!.trim()
+        : (await NoellyneAuthService.instance.getValidAccessToken() ?? '');
+
+    // Preferred path: our own Edge Function, which owns the prompt server-side
+    // and verifies the JWT. The legacy webhook stays as a fallback so the chat
+    // keeps working until the function is deployed.
+    final viaServer = await _sendToServerPrompt(
+      question: question,
+      token: resolvedToken,
+      matchContext: matchContext,
+    );
+    if (viaServer != null) return viaServer;
+
+    final webhookUrl = await _resolveWebhook();
+    if (webhookUrl.isEmpty) return AiReply(text: _offline(question));
+
+    try {
+      final results = await Future.wait<String>([
+        _getHardwareFingerprint(),
+        _getDeviceId(),
+      ]);
+      final hwId = results[0];
+      final deviceId = results[1];
+      final payload = <String, dynamic>{
+        'message': question,
+        'chatId': hwId.isNotEmpty ? hwId : deviceId,
+        'deviceId': deviceId,
+        if (hwId.isNotEmpty) 'hwId': hwId,
+        'source': 'noellyne-app',
+        'history': history
+            .where((m) => !m.pending)
+            .map((m) => {
+                  'role': m.fromUser ? 'user' : 'assistant',
+                  'content': m.text,
+                })
+            .toList(),
+      };
+      if (matchContext != null && matchContext.isNotEmpty) {
+        payload['matchContext'] = matchContext;
+      }
+
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        'X-Device-Id': deviceId,
+        if (hwId.isNotEmpty) 'X-Device-Hardware-Id': hwId,
+      };
+      if (resolvedToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $resolvedToken';
+      }
+
+      final response = await http
+          .post(
+            Uri.parse(webhookUrl),
+            headers: headers,
+            body: jsonEncode(payload),
+          )
+          .timeout(_timeout);
+
+      final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final parsed = _extractStructured(bodyText);
+        if (parsed != null && parsed.text.isNotEmpty) {
+          if (parsed.quota != null) {
+            quota.value = parsed.quota;
+          }
+          return parsed;
+        }
+      } else if (response.statusCode == 429) {
+        final parsed = _extractStructured(bodyText);
+        if (parsed != null && parsed.text.isNotEmpty) {
+          if (parsed.quota != null) quota.value = parsed.quota;
+          return parsed;
+        }
+        return const AiReply(
+          text: 'Umefikia kikomo cha maswali ya AI kwa leo. '
+              'Ingia na Google kwenye Settings upate maswali 10 kila siku.',
+          quotaReached: true,
+          actions: [
+            AiAction(type: 'sign_in', label: 'Ingia na Google (10/siku)'),
+          ],
+        );
+      }
+      debugPrint('AI webhook ${response.statusCode}; using offline brain');
+    } catch (error) {
+      debugPrint('AI webhook failed: $error');
+    }
+    return AiReply(text: _offline(question));
+  }
+
+  AiReply? _extractStructured(String body) {
     try {
       final decoded = jsonDecode(body);
       final map = decoded is List
@@ -139,15 +533,43 @@ class NoellyneAiService {
               : null)
           : (decoded is Map ? Map<String, dynamic>.from(decoded) : null);
       if (map == null) return null;
+
+      String text = '';
       for (final key in ['reply', 'text', 'output', 'message', 'answer']) {
         final value = map[key];
-        if (value is String && value.trim().isNotEmpty) return value.trim();
+        if (value is String && value.trim().isNotEmpty) {
+          // A provider could still echo the server prompt; never render it.
+          text = looksLikePromptLeak(value) ? _refusal() : value.trim();
+          break;
+        }
       }
-      return null;
+      if (text.isEmpty) return null;
+
+      final rawActions = map['actions'];
+      final actions = rawActions is List
+          ? rawActions
+              .whereType<Map>()
+              .map((a) => AiAction.fromJson(Map<String, dynamic>.from(a)))
+              .where((a) => a.type.isNotEmpty && a.label.isNotEmpty)
+              .toList(growable: false)
+          : const <AiAction>[];
+
+      AiQuota? parsedQuota;
+      if (map['rateLimit'] is Map) {
+        parsedQuota = AiQuota.fromJson(
+          Map<String, dynamic>.from(map['rateLimit'] as Map),
+        );
+      }
+
+      return AiReply(
+        text: text,
+        actions: actions,
+        quota: parsedQuota,
+        quotaReached: map['quotaReached'] == true,
+      );
     } catch (_) {
-      // Plain-text webhook response.
       final trimmed = body.trim();
-      return trimmed.isEmpty ? null : trimmed;
+      return trimmed.isEmpty ? null : AiReply(text: trimmed);
     }
   }
 
@@ -189,66 +611,76 @@ class NoellyneAiService {
       final a = (total * .40).round();
       final b = (total * .40).round();
       final c = total - a - b;
-      return '⚡ MGAWO WA MTaji — TZS ${_tzs(total)}\n'
+      return 'MGAWO WA MTAJI — TZS ${_tzs(total)}\n'
           '━━━━━━━━━━━━━━━━━━\n'
-          '🎫 Ticket 1 (40%) — Single ⚽ anchor\n'
-          '   Weka TZS ${_tzs(a)} → malipo ≈ TZS ${_tzs((a * 1.85).round())}\n\n'
-          '🎫 Ticket 2 (40%) — Single 🏀 anchor\n'
-          '   Weka TZS ${_tzs(b)} → malipo ≈ TZS ${_tzs((b * 1.72).round())}\n\n'
-          '🎫 Ticket 3 (20%) — Double ⚽ × 🏀\n'
-          '   Weka TZS ${_tzs(c)} → malipo ≈ TZS ${_tzs((c * 3.18).round())}\n'
+          'Ticket 1 (40%) — Single Football Anchor\n'
+          '   Weka TZS ${_tzs(a)} -> malipo ~ TZS ${_tzs((a * 1.85).round())}\n\n'
+          'Ticket 2 (40%) — Single NBA Anchor\n'
+          '   Weka TZS ${_tzs(b)} -> malipo ~ TZS ${_tzs((b * 1.72).round())}\n\n'
+          'Ticket 3 (20%) — Double Football x NBA\n'
+          '   Weka TZS ${_tzs(c)} -> malipo ~ TZS ${_tzs((c * 3.18).round())}\n'
           '━━━━━━━━━━━━━━━━━━\n'
-          '🔒 Ulinzi: single moja ikiteleza, nyingine inakurudishia mtaji.\n'
+          'Ulinzi: single moja ikiteleza, nyingine inakurudishia mtaji.\n'
           'Andika kiasi kingine, mfano "Nina 25,000 leo".';
     }
 
+    if (q.contains('altraware') || q.contains('mwijay')) {
+      return 'Altraware Technology Ltd\n'
+          '━━━━━━━━━━━━━━━━━━\n'
+          'Noellyne imeundwa na Altraware Technology Ltd (Dar es Salaam, Tanzania) — '
+          'ikiongozwa na David Erick Mwijage (Mwijay Davie) na Clemence W. N\'gunda.\n\n'
+          'Bidhaa nyingine: Faida POS, CareTrack, TanzaniaReach, Quickopia na Altraware Motion Lab.\n'
+          'Tovuti: https://altra.tanzaniareach.com/';
+    }
+
     if (q.contains('nba') || q.contains('basket')) {
-      return '🏀 NBA Leo\n'
+      return 'NBA Leo\n'
           '━━━━━━━━━━━━━━━━━━\n'
           'Nakagua Injury Guard kwanza: nyota yeyote aliye OUT '
-          'hushusha tier kutoka 🟢 STRONG hadi 🟡 MODERATE.\n\n'
+          'hushusha tier kutoka STRONG hadi MODERATE.\n\n'
           '• Moneyline ndio salama zaidi kwenye NBA\n'
           '• Spread -5.5 = ishinde kwa pointi 6+\n'
           '• Totals: angalia PPG na FG% kabla ya OVER/UNDER\n\n'
-          'Picks kamili ziko kwenye tab ya ✨ Picks.';
+          'Picks kamili ziko kwenye tab ya Picks.';
     }
 
-    if (q.contains('football') || q.contains('mechi') ||
-        q.contains('leo') || q.contains('picks')) {
-      return '⚽ Football Leo\n'
+    if (q.contains('football') ||
+        q.contains('mechi') ||
+        q.contains('leo') ||
+        q.contains('picks')) {
+      return 'Football Leo\n'
           '━━━━━━━━━━━━━━━━━━\n'
-          '1. Chagua 🟢 STRONG tier pekee (Conf ≥ 63%, Edge ≥ 2.5%).\n'
+          '1. Chagua STRONG tier pekee (Conf >= 63%, Edge >= 2.5%).\n'
           '2. Safest markets: DC 1X / DC X2 na OVER 1.5-2.5.\n'
-          '3. Weka 2–3u kwa STRONG, 1–1.5u kwa MODERATE.\n\n'
-          'Picks za leo ziko kwenye tab ya ✨ Picks — '
+          '3. Weka 2-3u kwa STRONG, 1-1.5u kwa MODERATE.\n\n'
+          'Picks za leo ziko kwenye tab ya Picks — '
           'bonyeza "Watch Live" kufungua mechi.';
     }
 
-    if (q.contains('matokeo') || q.contains('results') || q.contains('rekodi')) {
-      return '📊 Matokeo\n'
+    if (q.contains('matokeo') ||
+        q.contains('results') ||
+        q.contains('rekodi')) {
+      return 'Matokeo & ROI\n'
           '━━━━━━━━━━━━━━━━━━\n'
-          'Rekodi halisi huletwa kutoka Google Sheet ya Hermes. '
-          'Ili kuunganisha: weka n8n webhook kwenye build '
-          '(--dart-define=AI_CHAT_WEBHOOK=...) halafu tumia node '
-          '"Read Sheet for Chat".';
+          'Rekodi halisi huletwa moja kwa moja kutoka Supabase ya Noellyne. '
+          'Fungua tab ya Picks kisha bonyeza Results kuona W/L na faida.';
     }
 
-    return '🦅 Noellyne AI\n'
+    return 'Noellyne AI\n'
         '━━━━━━━━━━━━━━━━━━\n'
         'Niko hapa kukusaidia: football, NBA, mgao wa mtaji, '
-        'na uchambuzi wa mechi.\n\n'
+        'uchambuzi wa mechi, na taarifa za Altraware Technology.\n\n'
         'Jaribu:\n'
         '• "Nina 20,000 leo"\n'
-        '• "Picks za football leo"\n'
-        '• "NBA injury guard"\n\n'
-        'AI ya live itawezeshwa ukiunganisha n8n webhook.';
+        '• "Picks za leo"\n'
+        '• "Altraware Technology ni nini?"';
   }
 
   /// Suggested first questions shown as chips.
   static const quickPrompts = <String>[
     'Picks za leo',
+    'Matokeo ya jana vipi?',
     'Nina 20,000 leo',
-    'NBA injury guard',
-    'Jinsi ya kuweka',
+    'Altraware Technology ni nini?',
   ];
 }

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
+import '../services/admin_session_guard.dart';
 import '../admin_update_service.dart';
 import '../widgets/theme_mode_button.dart';
 import '../widgets/admin_version_dialog.dart';
@@ -16,7 +17,6 @@ import 'live_links_page.dart';
 import 'live_upload_page.dart';
 import 'my_channels_guide_page.dart';
 import '../services/tv_schedule_service.dart';
-import '../services/admin_session_guard.dart';
 import '../services/admin_web_source_cache.dart';
 import 'stream_source_picker_page.dart';
 import 'tv_schedules_page.dart';

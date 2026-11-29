@@ -16,6 +16,9 @@ import 'screens/daily_picks_page.dart';
 import 'screens/home_page.dart';
 import 'screens/splash_screen.dart';
 import 'screens/welcome_page.dart';
+import 'services/daily_picks_repository.dart';
+import 'services/noellyne_auth_service.dart';
+import 'services/noellyne_push_service.dart';
 import 'widgets/root_back_guard.dart';
 import 'theme_controller.dart';
 
@@ -29,7 +32,7 @@ Future<void> main() async {
   // sitting on a solid black system bar.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   _installNativeTabRouter();
-  // Private caches are keyed by user id and wiped on sign-out / account switch.
+  // Private caches are namespaced by user id and wiped on sign-out/switch.
   SessionStorage.watchAuth();
   NoellyneAiService.resetSession();
   final backendReady = _initializeBackend();
@@ -37,6 +40,9 @@ Future<void> main() async {
 
   // Render the app before optional network/storage setup finishes.
   unawaited(_loadTheme());
+  unawaited(NoellyneAuthService.instance.initialize());
+  unawaited(NoellynePushService.instance.initialize(appNavigatorKey));
+  unawaited(const DailyPicksRepository().loadCachedBoard());
   unawaited(AnalyticsService.initialize());
 }
 
@@ -117,7 +123,7 @@ class FootballViewerApp extends StatelessWidget {
         return MaterialApp(
           navigatorKey: appNavigatorKey,
           debugShowCheckedModeBanner: false,
-          title: 'Noellyne Bet',
+          title: 'Noellyne',
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: AppThemeController.instance.mode,
