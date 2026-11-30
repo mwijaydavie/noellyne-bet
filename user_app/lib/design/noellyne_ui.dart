@@ -749,7 +749,9 @@ class FloatingDock extends StatelessWidget {
   }
 }
 
-class _BreathingAiOrb extends StatefulWidget {
+/// Detached glowing Noellyne AI button (zero continuous blur-shadow thrash;
+/// uses crisp static ember aura + snappy press spring for 0% idle GPU cost).
+class _BreathingAiOrb extends StatelessWidget {
   const _BreathingAiOrb({
     required this.tooltip,
     required this.dark,
@@ -761,64 +763,37 @@ class _BreathingAiOrb extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<_BreathingAiOrb> createState() => _BreathingAiOrbState();
-}
-
-class _BreathingAiOrbState extends State<_BreathingAiOrb>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2600),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return PressableScale(
-      onTap: widget.onTap,
-      scale: .94,
+      onTap: onTap,
+      scale: .93,
       child: Tooltip(
-        message: widget.tooltip,
-        child: AnimatedBuilder(
-          animation: _pulse,
-          builder: (context, child) {
-            final t = reduce ? 0.5 : Curves.easeInOutSine.transform(_pulse.value);
-            return Container(
-              width: 60,
-              height: 60,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [NoellyneColors.glowSoft, NoellyneColors.glowDeep],
-                ),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.35 + t * 0.2),
-                  width: 1.0,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: NoellyneColors.glowDeep
-                        .withValues(alpha: 0.34 + t * 0.22),
-                    blurRadius: 20 + t * 14,
-                    spreadRadius: t * 2.5,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
+        message: tooltip,
+        child: Container(
+          width: 60,
+          height: 60,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [NoellyneColors.glowSoft, NoellyneColors.glowDeep],
+            ),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: dark ? 0.32 : 0.55),
+              width: 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: NoellyneColors.glowDeep.withValues(alpha: 0.45),
+                blurRadius: 24,
+                offset: const Offset(0, 8),
               ),
-              child: child,
-            );
-          },
+            ],
+          ),
           child: Icon(
             Icons.auto_awesome_rounded,
-            color: widget.dark ? NoellyneColors.ink : Colors.white,
+            color: dark ? NoellyneColors.ink : Colors.white,
             size: 25,
           ),
         ),

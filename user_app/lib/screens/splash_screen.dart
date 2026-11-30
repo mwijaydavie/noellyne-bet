@@ -155,24 +155,26 @@ class _NoellyneSplashState extends State<NoellyneSplash>
             ),
           ),
 
-          // 2. Subtle decoding GradientASCII horizon wash along the upper sky.
+          // 2. Lightweight ASCII horizon glyphs layered directly over Grainient
+          //    (single GPU fragment shader pass -> locked 60-120fps, zero ANR).
           Positioned(
             top: 0,
             left: 0,
             right: 0,
-            height: MediaQuery.sizeOf(context).height * 0.48,
+            height: MediaQuery.sizeOf(context).height * 0.45,
             child: IgnorePointer(
               child: NoellyneGradientAscii(
                 shape: AsciiShape.horizon,
                 interactive: false,
                 intro: true,
+                renderBackgroundShader: false,
                 lightMode: !dark,
-                cellSize: 18,
-                density: 0.68,
-                glyphOpacity: dark ? 0.48 : 0.34,
-                gradientOpacity: 0.25,
-                flicker: 0.24,
-                grain: 0.04,
+                cellSize: 20,
+                density: 0.65,
+                glyphOpacity: dark ? 0.50 : 0.36,
+                gradientOpacity: 0.0,
+                flicker: 0.22,
+                grain: 0.0,
                 bottomFadeColor: Colors.transparent,
               ),
             ),

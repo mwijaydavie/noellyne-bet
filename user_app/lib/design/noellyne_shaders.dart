@@ -35,13 +35,12 @@ class NoellyneShaderCache {
     try {
       return await ui.FragmentProgram.fromAsset(asset);
     } catch (_) {
-      // Safe graceful fallback in headless widget tests or unsupported software rasterizers.
       return null;
     }
   }
 }
 
-/// Converts sRGB [Color] into OKLab `[L, a, b]` (matches React Bits shader math).
+/// Converts sRGB [Color] into OKLab `[L, a, b]`.
 List<double> _colorToOklab(Color color) {
   double toLin(double v) =>
       v <= 0.04045 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
@@ -82,7 +81,6 @@ List<Color> _normalizeStops(List<Color> input, int count) {
   });
 }
 
-/// Default Suno-inspired warm ember silk palette (dark mode) & alabaster silk (light mode).
 class NoellynePalettes {
   const NoellynePalettes._();
 
@@ -109,13 +107,6 @@ class NoellynePalettes {
     Color(0xFFEA580C),
   ];
 
-  static const List<Color> asciiHorizonCoolDark = [
-    Color(0xFF1E3FD8),
-    Color(0xFFF6F8FF),
-    Color(0xFFA5D8FF),
-    Color(0xFF38BDF8),
-  ];
-
   static const List<Color> asciiHorizonLight = [
     Color(0xFFE88267),
     Color(0xFFFDE6DC),
@@ -125,10 +116,25 @@ class NoellynePalettes {
 }
 
 // =============================================================================
-// 1. NoellyneGrainient — Flutter GPU port of React Bits <Grainient />
+// 1. NoellyneGrainient — Zero-rebuild, single-shader-instance 30fps GPU silk
 // =============================================================================
 
+class _GrainientStateData extends ChangeNotifier {
+  double time = 0;
+  double reveal = 1;
+  double frameSeed = 0;
+  Offset touchPos = Offset.zero;
+  Offset touchVel = Offset.zero;
+  Offset swirlPos = Offset.zero;
+  double swirlAngle = 0;
+  double swirlRadius = 0.22;
+
+  void tick() => notifyListeners();
+}
+
 /// Silk-folded OKLab animated grain gradient with finger stir & tap swirl.
+/// Uses a single reused [ui.FragmentShader] + [ChangeNotifier] repaint handle
+/// (zero widget rebuilds, capped at 30fps -> ultra-low Mali GPU & CPU load).
 class NoellyneGrainient extends StatefulWidget {
   const NoellyneGrainient({
     super.key,
@@ -171,19 +177,15 @@ class NoellyneGrainient extends StatefulWidget {
 
 class _NoellyneGrainientState extends State<NoellyneGrainient>
     with SingleTickerProviderStateMixin {
+  static const _frameIntervalSec = 1.0 / 30.0;
+
   late final Ticker _ticker;
-  ui.FragmentProgram? _program;
+  final _state = _GrainientStateData();
+  ui.FragmentShader? _shader;
+
   Duration _lastElapsed = Duration.zero;
-
-  double _time = 0;
-  double _reveal = 1;
-  double _frameSeed = 0;
+  double _accum = 0;
   double _grainClock = 0;
-
-  // Interactive finger stir + tap swirl state
-  Offset _touchPos = Offset.zero;
-  Offset _touchVel = Offset.zero;
-  Offset _swirlPos = Offset.zero;
   double _swirlAge = 99;
   double _swirlDir = 1;
   Size _lastSize = const Size(360, 640);
@@ -191,54 +193,75 @@ class _NoellyneGrainientState extends State<NoellyneGrainient>
   @override
   void initState() {
     super.initState();
-    _reveal = widget.intro ? 0.0 : 1.0;
-    _program = NoellyneShaderCache.grainient;
-    if (_program == null) {
+    _state.reveal = widget.intro ? 0.0 : 1.0;
+    _attachProgram(NoellyneShaderCache.grainient);
+    if (_shader == null) {
       NoellyneShaderCache.warmUp().then((_) {
-        if (mounted && NoellyneShaderCache.grainient != null) {
-          setState(() => _program = NoellyneShaderCache.grainient);
-        }
+        if (mounted) _attachProgram(NoellyneShaderCache.grainient);
       });
     }
     _ticker = createTicker(_onTick)..start();
   }
 
+  void _attachProgram(ui.FragmentProgram? program) {
+    if (program == null || _shader != null) return;
+    _shader = program.fragmentShader();
+    if (mounted) setState(() {});
+  }
+
   void _onTick(Duration elapsed) {
     final dt = _lastElapsed == Duration.zero
-        ? 1 / 60
-        : ((elapsed - _lastElapsed).inMicroseconds / 1e6).clamp(0.001, 0.05);
+        ? _frameIntervalSec
+        : ((elapsed - _lastElapsed).inMicroseconds / 1e6).clamp(0.001, 0.06);
     _lastElapsed = elapsed;
 
     final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (reduce) {
-      if (_reveal < 1) {
-        setState(() => _reveal = 1);
+      if (_state.reveal < 1) {
+        _state.reveal = 1;
+        _state.tick();
       }
       _ticker.stop();
       return;
     }
 
-    _time += dt * widget.speed * 0.18;
-    if (_reveal < 1) {
-      _reveal = (_reveal + dt / 1.55).clamp(0.0, 1.0);
+    _accum += dt;
+    if (_accum < _frameIntervalSec) return;
+    final step = _accum;
+    _accum = 0;
+
+    _state.time += step * widget.speed * 0.18;
+    if (_state.reveal < 1) {
+      _state.reveal = (_state.reveal + step / 1.45).clamp(0.0, 1.0);
     }
-    _grainClock += dt;
-    if (_grainClock > 1 / 24) {
+    _grainClock += step;
+    if (_grainClock > 1 / 18) {
       _grainClock = 0;
-      _frameSeed = (_frameSeed + 1) % 97;
+      _state.frameSeed = (_state.frameSeed + 1) % 97;
     }
 
-    // Smooth decay of stir velocity & tap swirl
-    final decay = math.exp(-dt * 4.5);
-    _touchVel = Offset(_touchVel.dx * decay, _touchVel.dy * decay);
-    if (_swirlAge < 2.6) _swirlAge += dt;
+    final decay = math.exp(-step * 4.5);
+    _state.touchVel =
+        Offset(_state.touchVel.dx * decay, _state.touchVel.dy * decay);
+    if (_swirlAge < 2.4) {
+      _swirlAge += step;
+      final k = (_swirlAge / 2.4).clamp(0.0, 1.0);
+      final env = math.min(1.0, _swirlAge / 0.18) * (1 - k) * (1 - k);
+      _state.swirlAngle = _swirlDir * 2.0 * env;
+      _state.swirlRadius = 0.16 + 0.10 * math.min(1.0, _swirlAge / 0.5);
+    } else {
+      _state.swirlAngle = 0;
+    }
 
-    if (mounted) setState(() {});
+    // Repaint ONLY the CustomPaint layer — zero widget tree rebuild!
+    _state.tick();
   }
 
   @override
   void dispose() {
     _ticker.dispose();
+    _shader?.dispose();
+    _state.dispose();
     super.dispose();
   }
 
@@ -253,19 +276,19 @@ class _NoellyneGrainientState extends State<NoellyneGrainient>
 
   void _onPanUpdate(DragUpdateDetails d) {
     if (!widget.interactive) return;
-    _touchPos = _toAspectPos(d.localPosition);
+    _state.touchPos = _toAspectPos(d.localPosition);
     final dx = (d.delta.dx / math.max(1.0, _lastSize.height)) * 2.2;
     final dy = (-d.delta.dy / math.max(1.0, _lastSize.height)) * 2.2;
-    _touchVel = Offset(
-      (_touchVel.dx * 0.4 + dx).clamp(-0.35, 0.35),
-      (_touchVel.dy * 0.4 + dy).clamp(-0.35, 0.35),
+    _state.touchVel = Offset(
+      (_state.touchVel.dx * 0.4 + dx).clamp(-0.35, 0.35),
+      (_state.touchVel.dy * 0.4 + dy).clamp(-0.35, 0.35),
     );
   }
 
   void _onTapDown(TapDownDetails d) {
     if (!widget.interactive) return;
     HapticFeedback.selectionClick();
-    _swirlPos = _toAspectPos(d.localPosition);
+    _state.swirlPos = _toAspectPos(d.localPosition);
     _swirlAge = 0;
     _swirlDir = -_swirlDir;
   }
@@ -281,15 +304,7 @@ class _NoellyneGrainientState extends State<NoellyneGrainient>
               : NoellynePalettes.emberSilkDark),
       5,
     );
-
-    double swirlAngle = 0;
-    double swirlRadius = 0.22;
-    if (_swirlAge < 2.6) {
-      final k = _swirlAge / 2.6;
-      final env = math.min(1.0, _swirlAge / 0.18) * (1 - k) * (1 - k);
-      swirlAngle = _swirlDir * 2.1 * env;
-      swirlRadius = 0.16 + 0.10 * math.min(1.0, _swirlAge / 0.5);
-    }
+    final oklabStops = palette.map(_colorToOklab).toList(growable: false);
 
     Widget canvas = LayoutBuilder(
       builder: (context, constraints) {
@@ -300,26 +315,20 @@ class _NoellyneGrainientState extends State<NoellyneGrainient>
         return RepaintBoundary(
           child: CustomPaint(
             painter: _GrainientPainter(
-              program: _program,
+              shader: _shader,
+              state: _state,
               colors: palette,
-              time: _time,
-              reveal: _reveal,
+              oklabStops: oklabStops,
               flow: widget.flow,
               scale: widget.scale,
               silk: widget.silk,
               grain: widget.grainAmount,
-              frameSeed: _frameSeed,
               angleRad: widget.angle * math.pi / 180.0,
               bands: widget.bands,
               softness: widget.softness,
               contrast: widget.contrast,
               saturation: widget.saturation,
               lightMode: isLight,
-              touchPos: _touchPos,
-              touchVel: _touchVel,
-              swirlPos: _swirlPos,
-              swirlAngle: swirlAngle,
-              swirlRadius: swirlRadius,
             ),
             child: widget.child,
           ),
@@ -342,54 +351,42 @@ class _NoellyneGrainientState extends State<NoellyneGrainient>
 
 class _GrainientPainter extends CustomPainter {
   _GrainientPainter({
-    required this.program,
+    required this.shader,
+    required this.state,
     required this.colors,
-    required this.time,
-    required this.reveal,
+    required this.oklabStops,
     required this.flow,
     required this.scale,
     required this.silk,
     required this.grain,
-    required this.frameSeed,
     required this.angleRad,
     required this.bands,
     required this.softness,
     required this.contrast,
     required this.saturation,
     required this.lightMode,
-    required this.touchPos,
-    required this.touchVel,
-    required this.swirlPos,
-    required this.swirlAngle,
-    required this.swirlRadius,
-  });
+  }) : super(repaint: state);
 
-  final ui.FragmentProgram? program;
+  final ui.FragmentShader? shader;
+  final _GrainientStateData state;
   final List<Color> colors;
-  final double time;
-  final double reveal;
+  final List<List<double>> oklabStops;
   final double flow;
   final double scale;
   final double silk;
   final double grain;
-  final double frameSeed;
   final double angleRad;
   final double bands;
   final double softness;
   final double contrast;
   final double saturation;
   final bool lightMode;
-  final Offset touchPos;
-  final Offset touchVel;
-  final Offset swirlPos;
-  final double swirlAngle;
-  final double swirlRadius;
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    final p = program;
-    if (p == null) {
+    final s = shader;
+    if (s == null) {
       final fallback = Paint()
         ..shader = LinearGradient(
           begin: Alignment.bottomLeft,
@@ -400,48 +397,50 @@ class _GrainientPainter extends CustomPainter {
       return;
     }
 
-    final shader = p.fragmentShader();
-    shader.setFloat(0, size.width);
-    shader.setFloat(1, size.height);
-    shader.setFloat(2, time);
-    shader.setFloat(3, reveal);
-    shader.setFloat(4, flow);
-    shader.setFloat(5, scale);
-    shader.setFloat(6, silk);
-    shader.setFloat(7, grain);
-    shader.setFloat(8, frameSeed);
-    shader.setFloat(9, angleRad);
-    shader.setFloat(10, bands);
-    shader.setFloat(11, softness);
-    shader.setFloat(12, contrast);
-    shader.setFloat(13, saturation);
-    shader.setFloat(14, lightMode ? 1.0 : 0.0);
-    shader.setFloat(15, touchPos.dx);
-    shader.setFloat(16, touchPos.dy);
-    shader.setFloat(17, touchVel.dx);
-    shader.setFloat(18, touchVel.dy);
-    shader.setFloat(19, swirlPos.dx);
-    shader.setFloat(20, swirlPos.dy);
-    shader.setFloat(21, swirlAngle);
-    shader.setFloat(22, swirlRadius);
+    s.setFloat(0, size.width);
+    s.setFloat(1, size.height);
+    s.setFloat(2, state.time);
+    s.setFloat(3, state.reveal);
+    s.setFloat(4, flow);
+    s.setFloat(5, scale);
+    s.setFloat(6, silk);
+    s.setFloat(7, grain);
+    s.setFloat(8, state.frameSeed);
+    s.setFloat(9, angleRad);
+    s.setFloat(10, bands);
+    s.setFloat(11, softness);
+    s.setFloat(12, contrast);
+    s.setFloat(13, saturation);
+    s.setFloat(14, lightMode ? 1.0 : 0.0);
+    s.setFloat(15, state.touchPos.dx);
+    s.setFloat(16, state.touchPos.dy);
+    s.setFloat(17, state.touchVel.dx);
+    s.setFloat(18, state.touchVel.dy);
+    s.setFloat(19, state.swirlPos.dx);
+    s.setFloat(20, state.swirlPos.dy);
+    s.setFloat(21, state.swirlAngle);
+    s.setFloat(22, state.swirlRadius);
 
     var slot = 23;
     for (var i = 0; i < 5; i++) {
-      final lab = _colorToOklab(colors[i]);
-      shader.setFloat(slot++, lab[0]);
-      shader.setFloat(slot++, lab[1]);
-      shader.setFloat(slot++, lab[2]);
+      final lab = oklabStops[i];
+      s.setFloat(slot++, lab[0]);
+      s.setFloat(slot++, lab[1]);
+      s.setFloat(slot++, lab[2]);
     }
 
-    canvas.drawRect(rect, Paint()..shader = shader);
+    canvas.drawRect(rect, Paint()..shader = s);
   }
 
   @override
-  bool shouldRepaint(covariant _GrainientPainter old) => true;
+  bool shouldRepaint(covariant _GrainientPainter old) =>
+      old.shader != shader ||
+      old.lightMode != lightMode ||
+      old.angleRad != angleRad;
 }
 
 // =============================================================================
-// 2. NoellyneGradientAscii — Flutter GPU + Monospace Port of <GradientASCII />
+// 2. NoellyneGradientAscii — Zero-rebuild 24fps GPU + Cached Monospace Matrix
 // =============================================================================
 
 enum AsciiShape { horizon, pinch, rise, eclipse }
@@ -458,16 +457,29 @@ class _AsciiTrailPt {
   double age = 0;
 }
 
+class _AsciiStateData extends ChangeNotifier {
+  double time = 0;
+  double glyphTime = 0;
+  double intro = 1;
+  double frameSeed = 0;
+  final List<_AsciiRipple> ripples = [];
+  final List<_AsciiTrailPt> trail = [];
+
+  void tick() => notifyListeners();
+}
+
 /// GPU OKLab horizon/eclipse shader layered with interactive decoding monospace
 /// ASCII characters (` =+xX0S8#@`), flicker, film grain, and tap wave ripples.
+/// Runs with a single reused [ui.FragmentShader] + zero-rebuild [ChangeNotifier]
+/// at a silky 24fps cadence (zero ANR risk on any Android GPU).
 class NoellyneGradientAscii extends StatefulWidget {
   const NoellyneGradientAscii({
     super.key,
     this.colors,
     this.shape = AsciiShape.horizon,
     this.characters = ' =+xX0S8#@',
-    this.cellSize = 18.0,
-    this.density = 0.82,
+    this.cellSize = 20.0,
+    this.density = 0.80,
     this.glyphOpacity = 0.82,
     this.gradientOpacity = 0.92,
     this.flicker = 0.22,
@@ -475,9 +487,10 @@ class NoellyneGradientAscii extends StatefulWidget {
     this.scale = 1.0,
     this.flow = 0.5,
     this.speed = 1.0,
-    this.grain = 0.08,
+    this.grain = 0.075,
     this.interactive = true,
     this.intro = true,
+    this.renderBackgroundShader = true,
     this.lightMode,
     this.bottomFadeColor,
     this.child,
@@ -498,6 +511,10 @@ class NoellyneGradientAscii extends StatefulWidget {
   final double grain;
   final bool interactive;
   final bool intro;
+
+  /// Set false when layering glyphs directly over [NoellyneGrainient] so only
+  /// one GPU fragment shader runs per screen.
+  final bool renderBackgroundShader;
   final bool? lightMode;
   final Color? bottomFadeColor;
   final Widget? child;
@@ -508,40 +525,41 @@ class NoellyneGradientAscii extends StatefulWidget {
 
 class _NoellyneGradientAsciiState extends State<NoellyneGradientAscii>
     with SingleTickerProviderStateMixin {
+  static const _frameIntervalSec = 1.0 / 24.0;
+
   late final Ticker _ticker;
-  ui.FragmentProgram? _program;
+  final _state = _AsciiStateData();
+  ui.FragmentShader? _shader;
+
   Duration _lastElapsed = Duration.zero;
+  double _accum = 0;
 
-  double _time = 0;
-  double _glyphTime = 0;
-  double _intro = 1.0;
-  double _frameSeed = 0;
-  double _grainClock = 0;
-
-  final List<_AsciiRipple> _ripples = [];
-  final List<_AsciiTrailPt> _trail = [];
-
-  // Pre-baked 4-tier opacity TextPainters (zero saveLayer per frame -> locked 120fps)
   final Map<String, List<TextPainter>> _glyphCache = {};
   bool? _cachedLight;
   double? _cachedCell;
 
+  static const _alphaBuckets = <double>[0.24, 0.48, 0.74, 0.96];
+
   @override
   void initState() {
     super.initState();
-    _intro = widget.intro ? 0.0 : 1.0;
-    _program = NoellyneShaderCache.gradientAscii;
-    if (_program == null) {
-      NoellyneShaderCache.warmUp().then((_) {
-        if (mounted && NoellyneShaderCache.gradientAscii != null) {
-          setState(() => _program = NoellyneShaderCache.gradientAscii);
-        }
-      });
+    _state.intro = widget.intro ? 0.0 : 1.0;
+    if (widget.renderBackgroundShader) {
+      _attachProgram(NoellyneShaderCache.gradientAscii);
+      if (_shader == null) {
+        NoellyneShaderCache.warmUp().then((_) {
+          if (mounted) _attachProgram(NoellyneShaderCache.gradientAscii);
+        });
+      }
     }
     _ticker = createTicker(_onTick)..start();
   }
 
-  static const _alphaBuckets = <double>[0.22, 0.45, 0.72, 0.96];
+  void _attachProgram(ui.FragmentProgram? program) {
+    if (program == null || _shader != null) return;
+    _shader = program.fragmentShader();
+    if (mounted) setState(() {});
+  }
 
   void _ensureGlyphCache(bool lightMode, Color glyphColor) {
     if (_cachedLight == lightMode &&
@@ -577,59 +595,64 @@ class _NoellyneGradientAsciiState extends State<NoellyneGradientAscii>
 
   void _onTick(Duration elapsed) {
     final dt = _lastElapsed == Duration.zero
-        ? 1 / 60
-        : ((elapsed - _lastElapsed).inMicroseconds / 1e6).clamp(0.001, 0.05);
+        ? _frameIntervalSec
+        : ((elapsed - _lastElapsed).inMicroseconds / 1e6).clamp(0.001, 0.06);
     _lastElapsed = elapsed;
 
     final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (reduce) {
-      if (_intro < 1) setState(() => _intro = 1);
+      if (_state.intro < 1) {
+        _state.intro = 1;
+        _state.tick();
+      }
       _ticker.stop();
       return;
     }
 
-    _time += dt * widget.speed * 0.5;
-    _glyphTime += dt * math.max(widget.speed, 0.2);
-    if (_intro < 1) {
-      _intro = (_intro + dt / 2.2).clamp(0.0, 1.0);
-    }
+    _accum += dt;
+    if (_accum < _frameIntervalSec) return;
+    final step = _accum;
+    _accum = 0;
 
-    _grainClock += dt;
-    if (_grainClock > 1 / 24) {
-      _grainClock = 0;
-      _frameSeed = (_frameSeed + 1) % 97;
+    _state.time += step * widget.speed * 0.5;
+    _state.glyphTime += step * math.max(widget.speed, 0.2);
+    if (_state.intro < 1) {
+      _state.intro = (_state.intro + step / 1.9).clamp(0.0, 1.0);
     }
+    _state.frameSeed = (_state.frameSeed + 1) % 97;
 
-    for (final r in _ripples) {
-      r.age += dt;
+    for (final r in _state.ripples) {
+      r.age += step;
     }
-    _ripples.removeWhere((r) => r.age > 1.25);
+    _state.ripples.removeWhere((r) => r.age > 1.25);
 
-    for (final pt in _trail) {
-      pt.age += dt;
+    for (final pt in _state.trail) {
+      pt.age += step;
     }
-    _trail.removeWhere((pt) => pt.age > 0.75);
+    _state.trail.removeWhere((pt) => pt.age > 0.75);
 
-    if (mounted) setState(() {});
+    _state.tick();
   }
 
   @override
   void dispose() {
     _ticker.dispose();
+    _shader?.dispose();
+    _state.dispose();
     super.dispose();
   }
 
   void _handleTap(TapDownDetails d) {
     if (!widget.interactive) return;
     HapticFeedback.selectionClick();
-    _ripples.insert(0, _AsciiRipple(d.localPosition));
-    if (_ripples.length > 4) _ripples.removeLast();
+    _state.ripples.insert(0, _AsciiRipple(d.localPosition));
+    if (_state.ripples.length > 4) _state.ripples.removeLast();
   }
 
   void _handlePan(DragUpdateDetails d) {
     if (!widget.interactive) return;
-    _trail.insert(0, _AsciiTrailPt(d.localPosition));
-    if (_trail.length > 18) _trail.removeLast();
+    _state.trail.insert(0, _AsciiTrailPt(d.localPosition));
+    if (_state.trail.length > 16) _state.trail.removeLast();
   }
 
   @override
@@ -643,6 +666,7 @@ class _NoellyneGradientAsciiState extends State<NoellyneGradientAscii>
               : NoellynePalettes.asciiHorizonDark),
       4,
     );
+    final oklabStops = palette.map(_colorToOklab).toList(growable: false);
     final glyphBaseColor = isLight
         ? NoellyneColors.ink
         : Color.lerp(palette[1], Colors.white, 0.45)!;
@@ -654,8 +678,11 @@ class _NoellyneGradientAsciiState extends State<NoellyneGradientAscii>
         RepaintBoundary(
           child: CustomPaint(
             painter: _GradientAsciiPainter(
-              program: _program,
+              shader: widget.renderBackgroundShader ? _shader : null,
+              renderBackground: widget.renderBackgroundShader,
+              state: _state,
               colors: palette,
+              oklabStops: oklabStops,
               shape: widget.shape,
               characters: widget.characters,
               cellSize: widget.cellSize,
@@ -667,18 +694,13 @@ class _NoellyneGradientAsciiState extends State<NoellyneGradientAscii>
               scale: widget.scale,
               flow: widget.flow,
               grain: widget.grain,
-              time: _time,
-              glyphTime: _glyphTime,
-              intro: _intro,
-              frameSeed: _frameSeed,
               lightMode: isLight,
               glyphCache: _glyphCache,
-              ripples: _ripples,
-              trail: _trail,
             ),
           ),
         ),
-        if (widget.bottomFadeColor != null)
+        if (widget.bottomFadeColor != null &&
+            widget.bottomFadeColor != Colors.transparent)
           IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -715,8 +737,11 @@ class _NoellyneGradientAsciiState extends State<NoellyneGradientAscii>
 
 class _GradientAsciiPainter extends CustomPainter {
   _GradientAsciiPainter({
-    required this.program,
+    required this.shader,
+    required this.renderBackground,
+    required this.state,
     required this.colors,
+    required this.oklabStops,
     required this.shape,
     required this.characters,
     required this.cellSize,
@@ -728,18 +753,15 @@ class _GradientAsciiPainter extends CustomPainter {
     required this.scale,
     required this.flow,
     required this.grain,
-    required this.time,
-    required this.glyphTime,
-    required this.intro,
-    required this.frameSeed,
     required this.lightMode,
     required this.glyphCache,
-    required this.ripples,
-    required this.trail,
-  });
+  }) : super(repaint: state);
 
-  final ui.FragmentProgram? program;
+  final ui.FragmentShader? shader;
+  final bool renderBackground;
+  final _AsciiStateData state;
   final List<Color> colors;
+  final List<List<double>> oklabStops;
   final AsciiShape shape;
   final String characters;
   final double cellSize;
@@ -751,14 +773,8 @@ class _GradientAsciiPainter extends CustomPainter {
   final double scale;
   final double flow;
   final double grain;
-  final double time;
-  final double glyphTime;
-  final double intro;
-  final double frameSeed;
   final bool lightMode;
   final Map<String, List<TextPainter>> glyphCache;
-  final List<_AsciiRipple> ripples;
-  final List<_AsciiTrailPt> trail;
 
   static double _hash12(double x, double y) {
     final h = math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
@@ -777,20 +793,21 @@ class _GradientAsciiPainter extends CustomPainter {
       case AsciiShape.horizon:
         final span = 0.5 * math.max(aspect, 1.0);
         final x = px / span;
-        final arch = -0.17 - 0.2 * x * x + 0.02 * math.sin(time * 0.6);
+        final arch = -0.17 - 0.2 * x * x + 0.02 * math.sin(state.time * 0.6);
         final soft = 0.05 + 0.17 * softness;
         final edge = py - arch;
         return _smoothstep(-soft, 0.55, edge);
       case AsciiShape.pinch:
         final span = 0.5 * math.max(aspect, 0.75);
         final x = px / span;
-        final sway = 0.02 * math.sin(x * 1.7 + time * 0.55);
+        final sway = 0.02 * math.sin(x * 1.7 + state.time * 0.55);
         final width = (0.14 + 0.22 * x * x) * (0.85 + 0.35 * softness);
         final y = (py - sway).abs() / width;
-        return math.exp(-math.pow(y, 2.2)) * (0.45 + 0.55 * math.exp(-x * x * 1.8));
+        return math.exp(-math.pow(y, 2.2)) *
+            (0.45 + 0.55 * math.exp(-x * x * 1.8));
       case AsciiShape.rise:
         final wide = math.max(aspect, 0.9);
-        final cx = 0.05 * math.sin(time * 0.45) * wide;
+        final cx = 0.05 * math.sin(state.time * 0.45) * wide;
         final dx = (px - cx) / (0.82 * wide);
         final dy = (py + 0.7) / 0.64;
         final d = math.sqrt(dx * dx + dy * dy);
@@ -800,62 +817,62 @@ class _GradientAsciiPainter extends CustomPainter {
         final r = 0.23 * fit;
         final d = math.sqrt(px * px + py * py) - r;
         final reach = (0.08 + 0.08 * softness) * fit;
-        return _smoothstep(-0.01, 0.02, d) * math.exp(-math.max(d, 0.0) / reach);
+        return _smoothstep(-0.01, 0.02, d) *
+            math.exp(-math.max(d, 0.0) / reach);
     }
   }
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    // 1. Paint GPU OKLab Gradient Field
-    final p = program;
-    if (p != null) {
-      final shader = p.fragmentShader();
-      shader.setFloat(0, size.width);
-      shader.setFloat(1, size.height);
-      shader.setFloat(2, time);
-      shader.setFloat(3, intro);
-      shader.setFloat(4, shape.index.toDouble());
-      shader.setFloat(5, softness);
-      shader.setFloat(6, scale);
-      shader.setFloat(7, flow);
-      shader.setFloat(8, grain);
-      shader.setFloat(9, frameSeed);
-      shader.setFloat(10, gradientOpacity);
-      shader.setFloat(11, lightMode ? 1.0 : 0.0);
-      var slot = 12;
-      for (var i = 0; i < 4; i++) {
-        final lab = _colorToOklab(colors[i]);
-        shader.setFloat(slot++, lab[0]);
-        shader.setFloat(slot++, lab[1]);
-        shader.setFloat(slot++, lab[2]);
+    if (renderBackground) {
+      final s = shader;
+      if (s != null) {
+        s.setFloat(0, size.width);
+        s.setFloat(1, size.height);
+        s.setFloat(2, state.time);
+        s.setFloat(3, state.intro);
+        s.setFloat(4, shape.index.toDouble());
+        s.setFloat(5, softness);
+        s.setFloat(6, scale);
+        s.setFloat(7, flow);
+        s.setFloat(8, grain);
+        s.setFloat(9, state.frameSeed);
+        s.setFloat(10, gradientOpacity);
+        s.setFloat(11, lightMode ? 1.0 : 0.0);
+        var slot = 12;
+        for (var i = 0; i < 4; i++) {
+          final lab = oklabStops[i];
+          s.setFloat(slot++, lab[0]);
+          s.setFloat(slot++, lab[1]);
+          s.setFloat(slot++, lab[2]);
+        }
+        canvas.drawRect(rect, Paint()..shader = s);
+      } else {
+        final fallback = Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              colors[1].withValues(alpha: gradientOpacity),
+              colors[0].withValues(alpha: gradientOpacity * 0.7),
+              Colors.transparent,
+            ],
+          ).createShader(rect);
+        canvas.drawRect(rect, fallback);
       }
-      canvas.drawRect(rect, Paint()..shader = shader);
-    } else {
-      final fallback = Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            colors[1].withValues(alpha: gradientOpacity),
-            colors[0].withValues(alpha: gradientOpacity * 0.7),
-            Colors.transparent,
-          ],
-        ).createShader(rect);
-      canvas.drawRect(rect, fallback);
     }
 
-    // 2. Paint Decoding Monospace ASCII Matrix
     if (glyphOpacity <= 0.01 || characters.isEmpty) return;
-    final cellH = cellSize.clamp(10.0, 40.0);
-    final cellW = cellH * 0.62;
+    final cellH = cellSize.clamp(12.0, 40.0);
+    final cellW = cellH * 0.64;
     final cols = (size.width / cellW).ceil();
     final rows = (size.height / cellH).ceil();
     final offX = (size.width - cols * cellW) * 0.5;
     final offY = (size.height - rows * cellH) * 0.5;
     final aspect = size.width / math.max(1.0, size.height);
     final charCount = characters.length;
-    final frameTick = (glyphTime * 18.0).floorToDouble();
+    final frameTick = (state.glyphTime * 14.0).floorToDouble();
 
     for (var r = 0; r < rows; r++) {
       final cy = offY + (r + 0.5) * cellH;
@@ -865,15 +882,15 @@ class _GradientAsciiPainter extends CustomPainter {
         final u = cx / math.max(1.0, size.width);
 
         final luma = _fieldLuma(u, v, aspect);
-        if (luma < 0.06) continue;
+        if (luma < 0.08) continue;
 
         final revealOrder = (1.0 - v).clamp(0.0, 1.0);
-        final reveal = _smoothstep(0.0, 0.45, intro * 1.45 - revealOrder);
+        final reveal = _smoothstep(0.0, 0.45, state.intro * 1.45 - revealOrder);
         if (reveal <= 0.02) continue;
 
         final pick = _hash12(c.toDouble(), r.toDouble());
         final level = _hash12(c * 1.73 + 4.1, r * 1.73 + 4.1);
-        final tick = (glyphTime * 8.0 + level * 8.0).floorToDouble();
+        final tick = (state.glyphTime * 7.0 + level * 7.0).floorToDouble();
         final wobble =
             (_hash12(c * 2.31 + tick * 17.7, r * 2.31 + tick * 11.3) - 0.5) *
                 flicker *
@@ -882,9 +899,8 @@ class _GradientAsciiPainter extends CustomPainter {
 
         if (pick > density * (0.45 + 0.55 * (0.3 + tone * 1.1))) continue;
 
-        // Interactive pointer trail & tap wave ripple scramble
         double scramble = 1.0 - reveal;
-        for (final pt in trail) {
+        for (final pt in state.trail) {
           final dx = cx - pt.pos.dx;
           final dy = cy - pt.pos.dy;
           final dist2 = dx * dx + dy * dy;
@@ -897,7 +913,7 @@ class _GradientAsciiPainter extends CustomPainter {
             );
           }
         }
-        for (final rp in ripples) {
+        for (final rp in state.ripples) {
           final dx = cx - rp.origin.dx;
           final dy = cy - rp.origin.dy;
           final dist = math.sqrt(dx * dx + dy * dy);
@@ -927,10 +943,10 @@ class _GradientAsciiPainter extends CustomPainter {
 
         final alpha = (glyphOpacity *
                 reveal *
-                _smoothstep(0.05, 0.25, luma) *
+                _smoothstep(0.06, 0.28, luma) *
                 (0.45 + 0.55 * level))
             .clamp(0.0, 1.0);
-        if (alpha < 0.08) continue;
+        if (alpha < 0.10) continue;
 
         final bucketIdx = (alpha * (buckets.length - 1))
             .round()
@@ -942,21 +958,22 @@ class _GradientAsciiPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GradientAsciiPainter old) => true;
+  bool shouldRepaint(covariant _GradientAsciiPainter old) =>
+      old.shader != shader ||
+      old.lightMode != lightMode ||
+      old.renderBackground != renderBackground;
 }
 
 // =============================================================================
 // 3. DecodeText — Editorial ASCII-decode letter reveal for Splash & Hero titles
 // =============================================================================
 
-/// Decodes text left-to-right from crisp monospace glyphs (`=+xX0S8#@`) into
-/// the final string. Respects `MediaQuery.disableAnimations`.
 class DecodeText extends StatefulWidget {
   const DecodeText(
     this.text, {
     super.key,
     this.style,
-    this.duration = const Duration(milliseconds: 900),
+    this.duration = const Duration(milliseconds: 820),
     this.delay = Duration.zero,
     this.charset = '=+xX0S8#@',
     this.textAlign,
@@ -1013,7 +1030,7 @@ class _DecodeTextState extends State<DecodeText>
         final t = Curves.easeOutCubic.transform(_c.value);
         final target = widget.text;
         final revealedCount = (t * target.length).floor();
-        final tick = (_c.value * 26).floor();
+        final tick = (_c.value * 20).floor();
         final buf = StringBuffer();
         for (var i = 0; i < target.length; i++) {
           final ch = target[i];
@@ -1037,13 +1054,11 @@ class _DecodeTextState extends State<DecodeText>
 }
 
 // =============================================================================
-// 4. FilmGrainOverlay — Ultra-light static studio texture for app backgrounds
+// 4. FilmGrainOverlay — Ultra-light static studio texture (220 pts, 0 idle GPU)
 // =============================================================================
 
-/// Subtle static micro-grain painted once inside a [RepaintBoundary] so the
-/// warm obsidian / alabaster canvas feels tactile with 0 ongoing GPU cost.
 class FilmGrainOverlay extends StatelessWidget {
-  const FilmGrainOverlay({super.key, this.opacity = 0.032});
+  const FilmGrainOverlay({super.key, this.opacity = 0.03});
 
   final double opacity;
 
@@ -1073,12 +1088,11 @@ class _StaticGrainPainter extends CustomPainter {
       ..color = color
       ..strokeWidth = 1.0;
     final rng = math.Random(20261129);
-    // ~900 fine deterministic specks across viewport — instant single drawPoints call
-    final pts = <Offset>[];
-    final count = ((size.width * size.height) / 380).clamp(400, 1200).toInt();
-    for (var i = 0; i < count; i++) {
-      pts.add(Offset(rng.nextDouble() * size.width, rng.nextDouble() * size.height));
-    }
+    final pts = List<Offset>.generate(
+      220,
+      (_) => Offset(rng.nextDouble() * size.width, rng.nextDouble() * size.height),
+      growable: false,
+    );
     canvas.drawPoints(ui.PointMode.points, pts, paint);
   }
 

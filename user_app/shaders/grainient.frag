@@ -1,7 +1,8 @@
 #version 460 core
 #include <flutter/runtime_effect.glsl>
 
-// Ported from React Bits <Grainient /> (OKLab satin-folded drifting silk + film grain)
+// Ultra-fast single-pass GPU Grainient (OKLab satin silk + film grain + touch stir/swirl).
+// Optimized for 120Hz mobile Vulkan/Impeller: only 2 fast value-noise lookups per pixel.
 uniform vec2 uSize;
 uniform float uTime;
 uniform float uReveal;
@@ -26,50 +27,21 @@ uniform vec3 uC4;
 
 out vec4 fragColor;
 
-vec2 hash2(vec2 p) {
-  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.103, 0.0973));
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.xx + q.yz) * q.zy) * 2.0 - 1.0;
-}
-
 float hash1(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
 }
 
-float noise(vec2 p) {
+float vnoise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
-  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a = dot(hash2(i), f);
-  float b = dot(hash2(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
-  float c = dot(hash2(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
-  float d = dot(hash2(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
-  return 0.5 + 0.5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-vec2 drift(vec2 p, float t) {
-  vec2 w1 = vec2(
-    noise(p * 0.85 + vec2(t * 0.11, t * 0.07)),
-    noise(p * 0.85 + vec2(4.1, 1.7) - vec2(t * 0.08, t * 0.12))
-  );
-  vec2 w2 = vec2(
-    noise(p * 1.55 + w1 * 1.8 + vec2(1.3, 7.1) + t * 0.05),
-    noise(p * 1.55 + w1 * 1.8 + vec2(6.4, 2.2) - t * 0.06)
-  );
-  return (w1 - 0.5) * 1.1 + (w2 - 0.5) * 0.55;
-}
-
-vec2 warp(vec2 p, vec2 dir, float settle) {
-  vec2 q = p / max(uScale, 0.25);
-  q += vec2(-dir.y, dir.x) * uTime * 0.45;
-  return p + drift(q, uTime) * uFlow * uScale * settle;
-}
-
-float fieldCoord(vec2 p, vec2 dir, float extent, float settle) {
-  vec2 w = warp(p, dir, settle);
-  return dot(w, dir) / max(extent, 0.001) + 0.5;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash1(i);
+  float b = hash1(i + vec2(1.0, 0.0));
+  float c = hash1(i + vec2(0.0, 1.0));
+  float d = hash1(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 vec3 labToRgb(vec3 lab) {
@@ -116,12 +88,12 @@ void main() {
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
 
   // Interactive finger stir
-  if (length(uTouch.zw) > 0.0001) {
+  if (dot(uTouch.zw, uTouch.zw) > 0.00001) {
     vec2 d = p - uTouch.xy;
     p -= uTouch.zw * exp(-dot(d, d) / 0.055);
   }
 
-  // Interactive click/tap swirl
+  // Interactive tap swirl
   if (abs(uSwirl.z) > 0.0001) {
     vec2 d = p - uSwirl.xy;
     float a = uSwirl.z * exp(-dot(d, d) / max(uSwirl.w * uSwirl.w, 0.001));
@@ -134,7 +106,13 @@ void main() {
   float extent = aspect * abs(dir.x) + abs(dir.y);
   float settle = uReveal * uReveal * (3.0 - 2.0 * uReveal);
 
-  float raw = fieldCoord(p, dir, extent, settle);
+  // Single-pass 2-sample smooth silk warp (6x faster than finite-difference 12-noise)
+  vec2 q = p / max(uScale, 0.25) + vec2(-dir.y, dir.x) * uTime * 0.42;
+  float n1 = vnoise(q * 1.15 + vec2(uTime * 0.14, uTime * 0.09)) - 0.5;
+  float n2 = vnoise(q * 1.85 + vec2(3.7 - uTime * 0.10, 1.9 + n1 * 1.6)) - 0.5;
+  vec2 w = p + vec2(n1 * 1.15 + n2 * 0.45, n2 * 1.05 - n1 * 0.45) * uFlow * uScale * settle;
+
+  float raw = dot(w, dir) / max(extent, 0.001) + 0.5;
   float s = raw;
   if (uBands > 1.0) {
     s *= uBands;
@@ -145,15 +123,10 @@ void main() {
 
   vec3 lab = sampleRamp(s);
 
+  // Analytic satin silk sheen along the fold (0 extra noise evaluations!)
   if (uSilk > 0.001) {
-    float dx = fieldCoord(p + vec2(0.004, 0.0), dir, extent, settle) - raw;
-    float dy = fieldCoord(p + vec2(0.0, 0.004), dir, extent, settle) - raw;
-    vec2 grad = vec2(dx, dy) / 0.004;
-    vec2 slope = grad * sin(3.14159265 * clamp(raw, 0.0, 1.0) * uBands) * uSilk * 4.0;
-    vec3 normal = normalize(vec3(-slope, 1.0));
-    vec3 light = normalize(vec3(-dir.y, dir.x, 1.2));
-    float diffuse = dot(normal, light) - light.z;
-    lab = uC0 + (lab - uC0) * (1.0 + (diffuse * 0.35 + max(diffuse, 0.0) * diffuse * 0.6) * uSilk);
+    float fold = sin(3.14159265 * clamp(raw, 0.0, 1.0) * uBands) * (n1 - n2);
+    lab = uC0 + (lab - uC0) * (1.0 + fold * uSilk * 0.85);
   }
 
   lab = mix(uC0, lab, smoothstep(0.0, 1.0, uReveal * 1.5 - length(uv - 0.5) * 0.6));
@@ -162,11 +135,10 @@ void main() {
 
   vec3 color = encodeSrgb(labToRgb(lab));
 
-  // Filmic grain weighted in midtones
-  vec2 pixel = px + uFrame * vec2(17.0, 59.0);
-  float fine = hash1(pixel) + hash1(pixel + 7.13) - 1.0;
+  // Single-sample filmic grain weighted in midtones
+  float fine = hash1(px + uFrame * vec2(17.0, 59.0)) - 0.5;
   float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-  color += fine * uGrain * (0.45 + 2.2 * luma * (1.0 - luma));
+  color += fine * uGrain * 1.7 * (0.45 + 2.0 * luma * (1.0 - luma));
 
   fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

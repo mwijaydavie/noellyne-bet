@@ -1,7 +1,7 @@
 #version 460 core
 #include <flutter/runtime_effect.glsl>
 
-// Ported from React Bits <GradientASCII /> (OKLab horizon/pinch/rise/eclipse field + film grain)
+// Ultra-fast single-pass GPU GradientASCII field (OKLab horizon/pinch/rise/eclipse + film grain).
 uniform vec2 uSize;
 uniform float uTime;
 uniform float uIntro;
@@ -26,21 +26,15 @@ float hash12(vec2 p) {
   return fract((q.x + q.y) * q.z);
 }
 
-vec2 hash22(vec2 p) {
-  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.103, 0.0973));
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.xx + q.yz) * q.zy) * 2.0 - 1.0;
-}
-
-float noise(vec2 p) {
+float vnoise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
-  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a = dot(hash22(i), f);
-  float b = dot(hash22(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
-  float c = dot(hash22(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
-  float d = dot(hash22(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
-  return 0.5 + 0.5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0));
+  float d = hash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 vec3 labToRgb(vec3 lab) {
@@ -102,10 +96,8 @@ vec3 riseShape(vec2 p, float aspect, float time, out float order) {
 vec3 eclipseShape(vec2 p, float aspect, float time, out float order) {
   float fit = min(1.0, aspect * 1.25);
   float r = 0.23 * fit * (1.0 + 0.015 * sin(time * 0.9));
-  float angle = atan(p.y, p.x);
-  float rays = noise(vec2(cos(angle), sin(angle)) * 2.2 + time * 0.08) * 0.8 + 0.6;
   float d = length(p) - r;
-  float reach = mix(0.07, 0.15, uSoftness) * rays * fit;
+  float reach = mix(0.08, 0.16, uSoftness) * fit;
   float t = smoothstep(-0.006, 0.006 + 0.02 * uSoftness, d) * exp(-max(d, 0.0) / reach);
   order = clamp(d * 2.0, 0.0, 1.0);
   return vec3(t, t, 0.0);
@@ -132,8 +124,8 @@ void main() {
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
   vec2 q = p / max(uScale, 0.4);
   vec2 warp = vec2(
-    noise(q * 1.6 + vec2(0.0, uTime * 0.3)),
-    noise(q * 1.6 + vec2(4.3, -uTime * 0.24))
+    vnoise(q * 1.5 + vec2(0.0, uTime * 0.3)),
+    vnoise(q * 1.5 + vec2(4.3, -uTime * 0.24))
   ) - 0.5;
   q += warp * uFlow * (uShape > 2.5 ? 0.04 : 0.18);
 
@@ -152,10 +144,9 @@ void main() {
   vec3 color = encodeSrgb(labToRgb(mixed.rgb));
   float alpha = mixed.a * reveal * uGradientOp;
 
-  float grain = (hash12(px + uFrame * vec2(17.0, 59.0)) + hash12(px * 1.31 + uFrame * 7.0) - 1.0) * uGrain;
+  float grain = (hash12(px + uFrame * vec2(17.0, 59.0)) - 0.5) * uGrain * 1.4;
   color = clamp(color + grain * (0.25 + alpha) * 0.5, 0.0, 1.0);
   alpha = clamp(alpha, 0.0, 1.0);
 
-  // Premultiplied alpha output for Flutter Impeller/Skia
   fragColor = vec4(color * alpha, alpha);
 }

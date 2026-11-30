@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_theme.dart';
-import '../design/noellyne_shaders.dart';
 import '../design/noellyne_ui.dart';
 import '../models/daily_pick.dart';
 import '../services/daily_picks_repository.dart';
@@ -2446,19 +2445,26 @@ class _DailyBankerCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(26),
       child: Stack(
         children: [
+          // Static Suno ember silk gradient accent (GPU-safe inside scrolling ListView).
           Positioned.fill(
             child: IgnorePointer(
-              child: Opacity(
-                opacity: dark ? 0.34 : 0.22,
-                child: NoellyneGrainient(
-                  interactive: false,
-                  intro: false,
-                  lightMode: !dark,
-                  angle: 42,
-                  flow: 0.75,
-                  silk: 0.32,
-                  grainAmount: 0.06,
-                  speed: 0.75,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: dark
+                        ? [
+                            NoellyneColors.glowDeep.withValues(alpha: 0.22),
+                            NoellyneColors.surfaceDark.withValues(alpha: 0.12),
+                            NoellyneColors.glowSoft.withValues(alpha: 0.14),
+                          ]
+                        : [
+                            NoellyneColors.glowSoft.withValues(alpha: 0.24),
+                            Colors.transparent,
+                            NoellyneColors.glowDeep.withValues(alpha: 0.12),
+                          ],
+                  ),
                 ),
               ),
             ),
