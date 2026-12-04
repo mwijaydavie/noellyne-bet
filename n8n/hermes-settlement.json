@@ -19,18 +19,14 @@
         "rule": {
           "interval": [
             {
-              "expression": "30 1 * * *",
-              "field": "cronExpression"
-            },
-            {
-              "expression": "45 8 * * *",
+              "expression": "*/30 * * * *",
               "field": "cronExpression"
             }
           ]
         }
       },
       "id": "7851a1d5-9ba9-49f4-a3eb-c3fdcabae72c",
-      "name": "Daily 08:00 EAT",
+      "name": "Every 30m EAT",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.4,
       "position": [
@@ -159,7 +155,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Only update Google Sheet for rows that actually have a valid numeric row_number (> 1)\nconst input = $input.first().json || {};\nconst graded = input.graded || [];\nreturn graded\n  .filter(g => !g.isShadow && Number.isFinite(Number(g.row_number)) && Number(g.row_number) > 1)\n  .map(g => ({\n    json: {\n      row_number: Number(g.row_number),\n      Timestamp: g.timestamp,\n      Match: g.match,\n      Result: g.result,\n      Payout: g.payout,\n      ROI: g.roi\n    }\n  }));",
+        "jsCode": "// Only update Google Sheet for newly graded non-shadow rows with valid row_number (> 1) not already matching Result\nconst input = $input.first().json || {};\nconst graded = input.graded || [];\nreturn graded\n  .filter(g => !g.isShadow && Number.isFinite(Number(g.row_number)) && Number(g.row_number) > 1 && String(g.sheetResult || '').toUpperCase() !== String(g.result || '').toUpperCase())\n  .map(g => ({\n    json: {\n      row_number: Number(g.row_number),\n      Timestamp: g.timestamp,\n      Match: g.match,\n      Result: g.result,\n      Payout: g.payout,\n      ROI: g.roi\n    }\n  }));",
         "language": "javaScript",
         "mode": "runOnceForAllItems"
       },
@@ -262,7 +258,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// =============================================================\n// Build SEPARATE, Systematic Telegram Settlement Messages (v5.0 — Supabase-First):\n// - Message 1 (ONLY if Football matches settled): ⚽ FOOTBALL RESULTS\n// - Message 2 (ONLY if Basketball matches settled): 🏀 BASKETBALL RESULTS\n// - Never spams on scheduled runs when 0 new games finished!\n// =============================================================\nconst input = $('Grade vs Results').first().json || {};\nconst planMeta = ($('Filter Pending & Build Fetch Plan').first() || {}).json || {};\nconst sheetOnline = !!planMeta.sheetOnline;\nconst newlyGraded = (input.graded || []).filter(p => !p.isShadow);\nconst allSettled = (input.allSettledUnique || []).filter(p => !p.isShadow);\nconst stillPending = (input.stillPending || []).filter(p => !p.isShadow);\n\nfunction esc(t) {\n  return String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nlet isManual = false;\ntry {\n  const m = $('Manual Trigger').all();\n  if (m && m.length > 0) isManual = true;\n} catch (e) {}\n\nif (newlyGraded.length === 0 && !isManual) {\n  return [];\n}\n\nconst now = new Date();\nconst ds = now.toLocaleDateString('sw-TZ', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Dar_es_Salaam' });\nconst ts = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Dar_es_Salaam' });\nconst BANKROLL_TZS = parseInt($env.HERMES_BANKROLL_TZS || '100000', 10);\nconst UNIT_TZS = Math.round(BANKROLL_TZS / 100);\nconst syncFooter = sheetOnline\n  ? '🤖 mwijay.duckdns.org · Supabase + Sheet Synced'\n  : '🤖 mwijay.duckdns.org · Supabase Autonomous (⚠️ Sheet backup offline)';\n\nconst newMap = {};\nfor (const g of newlyGraded) {\n  const k = `${g.match.toLowerCase()}::${g.market.toLowerCase()}`;\n  newMap[k] = g;\n}\nconst newUnique = Object.values(newMap);\n\nfunction buildSportMessage(sportKey, list, allSportSafe, sportPending) {\n  const isBasket = sportKey === 'basketball';\n  const icon = isBasket ? '🏀' : '⚽';\n  const title = isBasket ? 'HERMES NBA BASKETBALL RESULTS' : 'HERMES FOOTBALL RESULTS';\n\n  const wins = list.filter(p => p.result === 'WIN');\n  const losses = list.filter(p => p.result === 'LOSS');\n  const staked = list.reduce((a, b) => a + b.units, 0);\n  const returned = list.reduce((a, b) => a + b.payout, 0);\n  const profit = returned - staked;\n  const roi = staked > 0 ? (profit / staked) * 100 : 0;\n  const wr = list.length > 0 ? (wins.length / list.length) * 100 : 0;\n  const tzsProfit = Math.round(profit * UNIT_TZS);\n\n  let msg = `${icon} ${title}\\n📅 ${ds} | ⏰ ${ts} EAT\\n━━━━━━━━━━━━━━━━━━━━━━\\n`;\n  msg += `🎯 Matokeo Mapya: ${wins.length}W / ${losses.length}L (${wr.toFixed(1)}% WR)\\n`;\n  msg += `💰 Faida: ${profit >= 0 ? '+' : ''}${profit.toFixed(2)}u (${roi >= 0 ? '+' : ''}${roi.toFixed(1)}% ROI) | ${tzsProfit >= 0 ? '+TZS ' : '-TZS '}${Math.abs(tzsProfit).toLocaleString()} ${profit >= 0 ? '🟢' : '🔴'}\\n`;\n\n  if (wins.length > 0) {\n    const best = [...wins].sort((x, y) => y.profit - x.profit)[0];\n    msg += `🏆 BEST WIN: ${esc(best.match)} → ${esc(best.market)} @ ${best.odds.toFixed(2)} (+${best.profit.toFixed(2)}u) 🔥\\n`;\n  }\n  if (losses.length > 0) {\n    const worst = [...losses].sort((x, y) => x.profit - y.profit)[0];\n    msg += `⚠️ LOSS: ${esc(worst.match)} → ${esc(worst.market)} (${esc(worst.scoreText)})\\n`;\n  } else if (list.length > 0) {\n    msg += `🔥 CLEAN SWEEP — 100% USHINDI!\\n`;\n  }\n\n  msg += `\\n`;\n  list.slice(0, 6).forEach((p, i) => {\n    const em = p.result === 'WIN' ? '✅ WON' : '❌ LOST';\n    const sign = p.profit >= 0 ? '+' : '';\n    const tr = String(p.confidence || '').includes('STRONG') ? '🟢' : (String(p.confidence || '').includes('MODERATE') ? '🟡' : '🔴');\n    msg += `${i + 1}. ${em} ${esc(p.match)} (${esc(p.scoreText)})\\n` +\n           `   📌 ${tr} ${esc(p.market)} @ ${p.odds.toFixed(2)} | ${p.units}u → ${sign}${p.profit.toFixed(2)}u\\n`;\n  });\n\n  if (allSportSafe.length > 0) {\n    const sw = allSportSafe.filter(p => p.result === 'WIN').length;\n    const sl = allSportSafe.length - sw;\n    const sst = allSportSafe.reduce((a, b) => a + b.units, 0);\n    const sret = allSportSafe.reduce((a, b) => a + b.payout, 0);\n    const spr = sret - sst;\n    const sroi = sst > 0 ? (spr / sst) * 100 : 0;\n    msg += `\\n📈 Jumla ya Rekodi (${icon} 🟢/🟡 Pesa Halisi): ${sw}W/${sl}L (${((sw / allSportSafe.length) * 100).toFixed(1)}% WR) | ${spr >= 0 ? '+' : ''}${spr.toFixed(2)}u (${sroi >= 0 ? '+' : ''}${sroi.toFixed(1)}% ROI)\\n`;\n  }\n\n  if (sportPending.length > 0) {\n    msg += `⏳ Zinasubiri (${icon}): ${sportPending.length} picks\\n`;\n  }\n  msg += syncFooter;\n  if (msg.length > 3950) msg = msg.substring(0, 3947) + '...';\n  return msg;\n}\n\nconst outputs = [];\nconst fbNew = newUnique.filter(p => p.sport !== 'basketball');\nconst bbNew = newUnique.filter(p => p.sport === 'basketball');\n\nconst safeAll = allSettled.filter(g => !String(g.confidence || '').includes('RISKY') && !String(g.confidence || '').includes('🔴'));\nconst fbSafe = safeAll.filter(p => p.sport !== 'basketball');\nconst bbSafe = safeAll.filter(p => p.sport === 'basketball');\nconst fbPend = stillPending.filter(p => p.sport !== 'basketball');\nconst bbPend = stillPending.filter(p => p.sport === 'basketball');\n\nif (fbNew.length > 0) {\n  outputs.push({ json: { sport: 'football', settlementText: buildSportMessage('football', fbNew, fbSafe, fbPend) } });\n}\nif (bbNew.length > 0) {\n  outputs.push({ json: { sport: 'basketball', settlementText: buildSportMessage('basketball', bbNew, bbSafe, bbPend) } });\n}\n\nif (outputs.length === 0 && isManual) {\n  const mkStatus = (icon, name, safeArr, pendArr) => {\n    const sw = safeArr.filter(p => p.result === 'WIN').length;\n    const sl = safeArr.length - sw;\n    const sst = safeArr.reduce((a, b) => a + b.units, 0);\n    const sret = safeArr.reduce((a, b) => a + b.payout, 0);\n    const spr = sret - sst;\n    let s = `${icon} ${name} — LEDGER STATUS\\n📅 ${ds} | ⏰ ${ts} EAT\\n━━━━━━━━━━━━━━━━━━━━━━\\n`;\n    if (safeArr.length > 0) {\n      s += `📈 Pesa Halisi (🟢/🟡): ${sw}W / ${sl}L (${((sw / safeArr.length) * 100).toFixed(1)}% WR) | Net: ${spr >= 0 ? '+' : ''}${spr.toFixed(2)}u\\n`;\n    }\n    s += `⏳ Zinazosubiri kuchezwa: ${pendArr.length} picks\\n`;\n    pendArr.slice(0, 4).forEach((p, i) => {\n      s += `${i + 1}. ${esc(p.match)} → ${esc(p.market)} @ ${p.odds} (${esc(p.kickoff)})\\n`;\n    });\n    s += `\\n${syncFooter}`;\n    return s;\n  };\n  outputs.push({ json: { sport: 'football', settlementText: mkStatus('⚽', 'FOOTBALL', fbSafe, fbPend) } });\n  outputs.push({ json: { sport: 'basketball', settlementText: mkStatus('🏀', 'NBA BASKETBALL', bbSafe, bbPend) } });\n}\n\nreturn outputs;",
+        "jsCode": "// =============================================================\n// Build SEPARATE, Systematic Telegram Settlement Messages (v5.1 — Strict Idempotency):\n// - Message 1 (ONLY if Football matches newly settled): ⚽ FOOTBALL RESULTS\n// - Message 2 (ONLY if Basketball matches newly settled): 🏀 BASKETBALL RESULTS\n// - NEVER sends empty or duplicate messages when 0 non-shadow picks settled in THIS run!\n// =============================================================\nconst input = $('Grade vs Results').first().json || {};\nconst planMeta = ($('Filter Pending & Build Fetch Plan').first() || {}).json || {};\nconst sheetOnline = !!planMeta.sheetOnline;\nconst newlyGraded = (input.graded || []).filter(p => !p.isShadow);\nconst allSettled = (input.allSettledUnique || []).filter(p => !p.isShadow);\nconst stillPending = (input.stillPending || []).filter(p => !p.isShadow);\n\nif (newlyGraded.length === 0) {\n  return [];\n}\n\nfunction esc(t) {\n  return String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nconst now = new Date();\nconst ds = now.toLocaleDateString('sw-TZ', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Dar_es_Salaam' });\nconst ts = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Dar_es_Salaam' });\nconst BANKROLL_TZS = parseInt($env.HERMES_BANKROLL_TZS || '100000', 10);\nconst UNIT_TZS = Math.round(BANKROLL_TZS / 100);\nconst syncFooter = sheetOnline\n  ? '🤖 mwijay.duckdns.org · Supabase + Sheet Synced'\n  : '🤖 mwijay.duckdns.org · Supabase Autonomous (⚠️ Sheet backup offline)';\n\nconst newMap = {};\nfor (const g of newlyGraded) {\n  const k = `${g.match.toLowerCase()}::${g.market.toLowerCase()}`;\n  newMap[k] = g;\n}\nconst newUnique = Object.values(newMap);\n\nfunction buildSportMessage(sportKey, list, allSportSafe, sportPending) {\n  const isBasket = sportKey === 'basketball';\n  const icon = isBasket ? '🏀' : '⚽';\n  const title = isBasket ? 'HERMES NBA BASKETBALL RESULTS' : 'HERMES FOOTBALL RESULTS';\n\n  const wins = list.filter(p => p.result === 'WIN');\n  const losses = list.filter(p => p.result === 'LOSS');\n  const staked = list.reduce((a, b) => a + b.units, 0);\n  const returned = list.reduce((a, b) => a + b.payout, 0);\n  const profit = returned - staked;\n  const roi = staked > 0 ? (profit / staked) * 100 : 0;\n  const wr = list.length > 0 ? (wins.length / list.length) * 100 : 0;\n  const tzsProfit = Math.round(profit * UNIT_TZS);\n\n  let msg = `${icon} ${title}\\n📅 ${ds} | ⏰ ${ts} EAT\\n━━━━━━━━━━━━━━━━━━━━━━\\n`;\n  msg += `🎯 Matokeo Mapya: ${wins.length}W / ${losses.length}L (${wr.toFixed(1)}% WR)\\n`;\n  msg += `💰 Faida: ${profit >= 0 ? '+' : ''}${profit.toFixed(2)}u (${roi >= 0 ? '+' : ''}${roi.toFixed(1)}% ROI) | ${tzsProfit >= 0 ? '+TZS ' : '-TZS '}${Math.abs(tzsProfit).toLocaleString()} ${profit >= 0 ? '🟢' : '🔴'}\\n`;\n\n  if (wins.length > 0) {\n    const best = [...wins].sort((x, y) => y.profit - x.profit)[0];\n    msg += `🏆 BEST WIN: ${esc(best.match)} → ${esc(best.market)} @ ${best.odds.toFixed(2)} (+${best.profit.toFixed(2)}u) 🔥\\n`;\n  }\n  if (losses.length > 0) {\n    const worst = [...losses].sort((x, y) => x.profit - y.profit)[0];\n    msg += `⚠️ LOSS: ${esc(worst.match)} → ${esc(worst.market)} (${esc(worst.scoreText)})\\n`;\n  } else if (list.length > 0) {\n    msg += `🔥 CLEAN SWEEP — 100% USHINDI!\\n`;\n  }\n\n  msg += `\\n`;\n  list.slice(0, 6).forEach((p, i) => {\n    const em = p.result === 'WIN' ? '✅ WON' : '❌ LOST';\n    const sign = p.profit >= 0 ? '+' : '';\n    const tr = String(p.confidence || '').includes('STRONG') ? '🟢' : (String(p.confidence || '').includes('MODERATE') ? '🟡' : '🔴');\n    msg += `${i + 1}. ${em} ${esc(p.match)} (${esc(p.scoreText)})\\n` +\n           `   📌 ${tr} ${esc(p.market)} @ ${p.odds.toFixed(2)} | ${p.units}u → ${sign}${p.profit.toFixed(2)}u\\n`;\n  });\n\n  if (allSportSafe.length > 0) {\n    const sw = allSportSafe.filter(p => p.result === 'WIN').length;\n    const sl = allSportSafe.length - sw;\n    const sst = allSportSafe.reduce((a, b) => a + b.units, 0);\n    const sret = allSportSafe.reduce((a, b) => a + b.payout, 0);\n    const spr = sret - sst;\n    const sroi = sst > 0 ? (spr / sst) * 100 : 0;\n    msg += `\\n📈 Jumla ya Rekodi (${icon} 🟢/🟡 Pesa Halisi): ${sw}W/${sl}L (${((sw / allSportSafe.length) * 100).toFixed(1)}% WR) | ${spr >= 0 ? '+' : ''}${spr.toFixed(2)}u (${sroi >= 0 ? '+' : ''}${sroi.toFixed(1)}% ROI)\\n`;\n  }\n\n  if (sportPending.length > 0) {\n    msg += `⏳ Zinasubiri (${icon}): ${sportPending.length} picks\\n`;\n  }\n  msg += syncFooter;\n  if (msg.length > 3950) msg = msg.substring(0, 3947) + '...';\n  return msg;\n}\n\nconst outputs = [];\nconst fbNew = newUnique.filter(p => p.sport !== 'basketball');\nconst bbNew = newUnique.filter(p => p.sport === 'basketball');\n\nconst safeAll = allSettled.filter(g => !String(g.confidence || '').includes('RISKY') && !String(g.confidence || '').includes('🔴'));\nconst fbSafe = safeAll.filter(p => p.sport !== 'basketball');\nconst bbSafe = safeAll.filter(p => p.sport === 'basketball');\nconst fbPend = stillPending.filter(p => p.sport !== 'basketball');\nconst bbPend = stillPending.filter(p => p.sport === 'basketball');\n\nif (fbNew.length > 0) {\n  outputs.push({ json: { sport: 'football', settlementText: buildSportMessage('football', fbNew, fbSafe, fbPend) } });\n}\nif (bbNew.length > 0) {\n  outputs.push({ json: { sport: 'basketball', settlementText: buildSportMessage('basketball', bbNew, bbSafe, bbPend) } });\n}\n\nreturn outputs;",
         "language": "javaScript",
         "mode": "runOnceForAllItems"
       },
@@ -513,6 +509,93 @@
           "name": "Google Service Account account"
         }
       }
+    },
+    {
+      "id": "5e0911a8-9438-49ca-a91b-7173e0d7ada4",
+      "name": "Pre-Check Due Picks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        288
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "GET",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 12000
+        },
+        "url": "https://tahigoqhuyxedhmeqhnp.supabase.co/rest/v1/daily_picks?select=id,event_id,sport,league,match,kickoff_time,status,result,is_legacy&status=in.(published,shadow)&is_legacy=eq.false&order=kickoff_time.asc&limit=150"
+      },
+      "notes": "First gate: query Supabase daily_picks for ungraded published/shadow rows before running Sheet/ESPN/Telegram/FCM",
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<CONFIGURE_IN_N8N>",
+          "name": "Noellyne Supabase"
+        }
+      }
+    },
+    {
+      "id": "89896cb2-0a62-487e-ac31-85b766b9d887",
+      "name": "Check Due Picks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        288
+      ],
+      "parameters": {
+        "jsCode": "// Pre-Check Gate: proceed ONLY if at least 1 ungraded published/shadow pick is past kickoff + 2h (soccer) / +2.5h (NBA)\nconst nowMs = Date.now();\nconst SOCCER_WAIT_MS = 2.0 * 3600 * 1000;\nconst BASKET_WAIT_MS = 2.5 * 3600 * 1000;\nconst MAX_AGE_MS = 72 * 3600 * 1000;\n\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it && it.json;\n  if (Array.isArray(j)) {\n    for (const r of j) {\n      if (r && !r.error && r.id) rows.push(r);\n    }\n  } else if (j && !j.error && j.id) {\n    rows.push(j);\n  }\n}\n\nconst due = [];\nfor (const r of rows) {\n  if (r.is_legacy === true) continue;\n  const st = String(r.status || '').toLowerCase().trim();\n  const res = String(r.result || '').toLowerCase().trim();\n  if (st !== 'published' && st !== 'shadow') continue;\n  if (st === 'shadow' && res && res !== 'pending') continue;\n  if (res === 'won' || res === 'win' || res === 'lost' || res === 'loss') continue;\n\n  const koMs = r.kickoff_time ? Date.parse(r.kickoff_time) : NaN;\n  if (!Number.isFinite(koMs)) continue;\n\n  const sp = String(r.sport || '').toLowerCase();\n  const lg = String(r.league || '').toLowerCase();\n  const isBb = sp.includes('basket') || /nba|ncaa|basket|euroleague|wnba/.test(lg);\n  const waitMs = isBb ? BASKET_WAIT_MS : SOCCER_WAIT_MS;\n  const elapsedMs = nowMs - koMs;\n\n  if (elapsedMs >= waitMs && elapsedMs <= MAX_AGE_MS) {\n    due.push({\n      id: r.id,\n      match: r.match,\n      sport: isBb ? 'basketball' : 'soccer',\n      status: st,\n      kickoff_time: r.kickoff_time,\n      elapsedHours: +(elapsedMs / 3600000).toFixed(2)\n    });\n  }\n}\n\nreturn [{\n  json: {\n    hasDue: due.length > 0,\n    dueCount: due.length,\n    checkedCount: rows.length,\n    dueMatches: due\n  }\n}];",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      },
+      "notes": "Check if any published/shadow pick has passed kickoff + 2h (football) or + 2.5h (NBA/basketball) within 72h window",
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": false
+    },
+    {
+      "id": "3e1611de-9fd8-4dc1-92c8-14be8e49e606",
+      "name": "Any Due Picks?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        288
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "due-check",
+              "leftValue": "={{ Boolean($json.hasDue) }}",
+              "operator": {
+                "operation": "true",
+                "type": "boolean"
+              },
+              "rightValue": true
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          }
+        },
+        "options": {}
+      },
+      "notes": "Stop workflow silently if dueCount == 0"
     }
   ],
   "connections": {
@@ -548,13 +631,7 @@
             "index": 0
           }
         ],
-        [
-          {
-            "node": "Notify No Pending",
-            "type": "main",
-            "index": 0
-          }
-        ]
+        []
       ]
     },
     "Fetch ESPN Results": {
@@ -627,28 +704,6 @@
         ]
       ]
     },
-    "Manual Trigger": {
-      "main": [
-        [
-          {
-            "node": "Read Supabase Picks",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Daily 08:00 EAT": {
-      "main": [
-        [
-          {
-            "node": "Read Supabase Picks",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Read Supabase Picks": {
       "main": [
         [
@@ -665,6 +720,61 @@
         [
           {
             "node": "Send FCM Won Push",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Pre-Check Due Picks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 30m EAT": {
+      "main": [
+        [
+          {
+            "node": "Pre-Check Due Picks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pre-Check Due Picks": {
+      "main": [
+        [
+          {
+            "node": "Check Due Picks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Due Picks": {
+      "main": [
+        [
+          {
+            "node": "Any Due Picks?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Due Picks?": {
+      "main": [
+        [
+          {
+            "node": "Read Supabase Picks",
             "type": "main",
             "index": 0
           }
