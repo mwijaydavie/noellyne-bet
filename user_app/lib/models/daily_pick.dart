@@ -97,6 +97,25 @@ class DailyPick {
   bool get isWon => result == 'won';
   bool get isLost => result == 'lost';
 
+  /// True when a `published` pick has already reached or passed kickoff.
+  bool isPublishedStarted({DateTime? now}) {
+    if (status != 'published') return false;
+    final ko = kickoffTime;
+    if (ko == null) return false;
+    return !ko.isAfter(now ?? DateTime.now());
+  }
+
+  /// Status badge for started `published` picks awaiting settlement:
+  /// "Inaendelea" (< 2.5h past kickoff) or "Inasubiri matokeo" (>= 2.5h).
+  String? pendingStatusBadge({DateTime? now}) {
+    final current = now ?? DateTime.now();
+    if (!isPublishedStarted(now: current)) return null;
+    final elapsed = current.difference(kickoffTime!);
+    return elapsed < const Duration(minutes: 150)
+        ? 'Inaendelea'
+        : 'Inasubiri matokeo';
+  }
+
   /// Structured match context passed to the n8n AI Chat webhook when the user
   /// taps "Ask AI" on this pick.
   Map<String, dynamic> toAiContext() => {
@@ -379,17 +398,20 @@ class DailyBankerSlip {
   static DailyBankerSlip? build(
     List<DailyPick> published, {
     List<DailyPick> settled = const [],
+    DateTime? now,
   }) {
+    final current = now ?? DateTime.now();
     final sureSettled = settled
         .where((p) => p.isSure2 && (p.isWon || p.isLost))
         .toList(growable: false);
     final histWins = sureSettled.where((p) => p.isWon).length;
     final histLosses = sureSettled.length - histWins;
 
-    // Strict eligibility: high-certainty legs in disciplined odds range (1.18 - 1.78).
+    // Strict eligibility: open upcoming high-certainty legs in disciplined odds range (1.18 - 1.78).
     final candidates = published
         .where(
           (p) =>
+              !p.isPublishedStarted(now: current) &&
               p.odds >= 1.18 &&
               p.odds <= 1.78 &&
               (p.isSure2 || (p.isStrong && p.confidence >= 72)),

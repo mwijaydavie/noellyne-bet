@@ -352,11 +352,53 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
     ];
   }
 
+  Widget _buildPickCard(DailyPick p, {required DateTime now}) {
+    return PickCard(
+      pick: p,
+      now: now,
+      onAskAi: () => _askAiAboutPick(p),
+      onWatch: () {
+        final id = p.streamId;
+        if (id == null) {
+          _toast('No stream linked yet');
+          return;
+        }
+        if (widget.onWatchMatch == null) {
+          _toast('Open this pick from the Live tab');
+          return;
+        }
+        widget.onWatchMatch!.call(id);
+      },
+      onCopy: () async {
+        final buf = StringBuffer()
+          ..writeln('Noellyne · ${p.league}')
+          ..writeln(p.match)
+          ..writeln(
+            'Pick: ${p.pick} @ ${p.odds.toStringAsFixed(2)} '
+            '(${p.confidence}% conf'
+            '${p.tier.isNotEmpty ? ' · ${p.tier}' : ''})',
+          );
+        if (p.units > 0) {
+          buf.writeln('Stake: ${p.units.toStringAsFixed(2)}u');
+        }
+        await Clipboard.setData(ClipboardData(text: buf.toString().trim()));
+        _toast('Pick copied — ready to share or bet');
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final board =
         _board ?? const DailyPicksBoard(published: [], settled: []);
+    final now = DateTime.now();
     final isResults = _section == _PicksSection.results;
+    final activePublished = board.published
+        .where((p) => !p.isPublishedStarted(now: now))
+        .toList(growable: false);
+    final awaitingSettlement = board.published
+        .where((p) => p.isPublishedStarted(now: now))
+        .toList(growable: false);
     final resultsAfterCategory = board.settled
         .where((p) => _resultsCategory.matches(p))
         .toList(growable: false);
@@ -366,14 +408,20 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
           .toList(growable: false),
     );
     final filteredPicks = _pickSort.apply(
-      board.published
+      activePublished
           .where((p) => _filter.matches(p))
           .toList(growable: false),
     );
     final filtered = isResults ? filteredResults : filteredPicks;
+    final showAwaitingSection =
+        !isResults && _filter == PickFilter.all && awaitingSettlement.isNotEmpty;
     final bankerSlip = !isResults &&
             (_filter == PickFilter.all || _filter == PickFilter.sure)
-        ? DailyBankerSlip.build(board.published, settled: board.settled)
+        ? DailyBankerSlip.build(
+            activePublished,
+            settled: board.settled,
+            now: now,
+          )
         : null;
     final groupByDay = isResults && _resultsSort == ResultSort.newest;
     final resultGroups =
@@ -465,7 +513,7 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
                           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                           child: _SectionSwitch(
                             selected: _section,
-                            picksCount: board.published.length,
+                            picksCount: activePublished.length,
                             resultsCount: board.settled.length,
                             onChanged: (s) {
                               HapticFeedback.lightImpact();
@@ -476,7 +524,7 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
                         ),
                       ),
                       if (DailyPicksRepository.showsSampleData &&
-                          board.published.isNotEmpty &&
+                          activePublished.isNotEmpty &&
                           _section == _PicksSection.picks)
                         const SliverToBoxAdapter(
                           child: Padding(
@@ -566,7 +614,7 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
                           child: _FilterRail(
                             selected: isResults ? _resultsCategory : _filter,
                             sourceList:
-                                isResults ? board.settled : board.published,
+                                isResults ? board.settled : activePublished,
                             onSelected: (f) {
                               HapticFeedback.lightImpact();
                               if (isResults) {
@@ -610,7 +658,7 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
                                 ),
                         ),
                       ),
-                      if (filtered.isEmpty)
+                      if (filtered.isEmpty && !showAwaitingSection)
                         SliverToBoxAdapter(
                           child: _EmptyPicks(
                             isResults: isResults,
@@ -668,63 +716,69 @@ class _DailyPicksPageState extends State<DailyPicksPage> {
                             ),
                           ),
                         )
-                      else
-                        SliverPadding(
-                          padding:
-                              const EdgeInsets.fromLTRB(16, 0, 16, 120),
-                          sliver: SliverList.separated(
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 12),
-                            itemBuilder: (context, i) => RevealIn(
-                              delay: Duration(
-                                milliseconds: (35 * i).clamp(0, 280).toInt(),
-                              ),
-                              child: PickCard(
-                                pick: filtered[i],
-                                onAskAi: () => _askAiAboutPick(filtered[i]),
-                                onWatch: () {
-                                  final id = filtered[i].streamId;
-                                  if (id == null) {
-                                    _toast('No stream linked yet');
-                                    return;
-                                  }
-                                  if (widget.onWatchMatch == null) {
-                                    _toast(
-                                      'Open this pick from the Live tab',
-                                    );
-                                    return;
-                                  }
-                                  widget.onWatchMatch!.call(id);
-                                },
-                                onCopy: () async {
-                                  final p = filtered[i];
-                                  final buf = StringBuffer()
-                                    ..writeln('Noellyne · ${p.league}')
-                                    ..writeln(p.match)
-                                    ..writeln(
-                                      'Pick: ${p.pick} @ ${p.odds.toStringAsFixed(2)} '
-                                      '(${p.confidence}% conf'
-                                      '${p.tier.isNotEmpty ? ' · ${p.tier}' : ''})',
-                                    );
-                                  if (p.units > 0) {
-                                    buf.writeln(
-                                      'Stake: ${p.units.toStringAsFixed(2)}u',
-                                    );
-                                  }
-                                  await Clipboard.setData(
-                                    ClipboardData(
-                                      text: buf.toString().trim(),
-                                    ),
-                                  );
-                                  _toast(
-                                    'Pick copied — ready to share or bet',
-                                  );
-                                },
+                      else ...[
+                        if (filtered.isNotEmpty)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              0,
+                              16,
+                              showAwaitingSection ? 16 : 120,
+                            ),
+                            sliver: SliverList.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 12),
+                              itemBuilder: (context, i) => RevealIn(
+                                delay: Duration(
+                                  milliseconds: (35 * i).clamp(0, 280).toInt(),
+                                ),
+                                child: _buildPickCard(filtered[i], now: now),
                               ),
                             ),
                           ),
-                        ),
+                        if (showAwaitingSection) ...[
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.hourglass_top_rounded,
+                                    size: 14,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Zimeshaanza / Zinasubiri matokeo (${awaitingSettlement.length})',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 120),
+                            sliver: SliverList.separated(
+                              itemCount: awaitingSettlement.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 12),
+                              itemBuilder: (context, i) => _buildPickCard(
+                                awaitingSettlement[i],
+                                now: now,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                       const SliverToBoxAdapter(child: _Disclaimer()),
                     ],
                   ],
@@ -1841,12 +1895,14 @@ class PickCard extends StatelessWidget {
   const PickCard({
     super.key,
     required this.pick,
+    this.now,
     this.onWatch,
     this.onAskAi,
     this.onCopy,
   });
 
   final DailyPick pick;
+  final DateTime? now;
   final VoidCallback? onWatch;
   final VoidCallback? onAskAi;
   final VoidCallback? onCopy;
@@ -1855,32 +1911,44 @@ class PickCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final statusBadge = pick.pendingStatusBadge(now: now);
+    final isLockedPending = statusBadge != null;
+    final isLiveNow = statusBadge == 'Inaendelea';
 
-    return GlassCard(
-      glowCorner: true,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  pick.match,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -.2,
-                    color: scheme.onSurface,
+    return Opacity(
+      opacity: isLockedPending ? 0.72 : 1.0,
+      child: GlassCard(
+        glowCorner: !isLockedPending,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    pick.match,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -.2,
+                      color: scheme.onSurface,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              _ConfidenceChip(confidence: pick.confidence),
-            ],
-          ),
+                if (statusBadge != null) ...[
+                  const SizedBox(width: 8),
+                  _PendingKickoffBadge(
+                    label: statusBadge,
+                    isLiveNow: isLiveNow,
+                  ),
+                ],
+                const SizedBox(width: 8),
+                _ConfidenceChip(confidence: pick.confidence),
+              ],
+            ),
           const SizedBox(height: 4),
           Text(
             pick.league,
@@ -2034,6 +2102,66 @@ class PickCard extends StatelessWidget {
                 onPressed: onCopy,
               ),
             ],
+          ),
+        ],
+      ),
+    ),
+    );
+  }
+}
+
+class _PendingKickoffBadge extends StatelessWidget {
+  const _PendingKickoffBadge({
+    required this.label,
+    required this.isLiveNow,
+  });
+
+  final String label;
+  final bool isLiveNow;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
+    final fg = isLiveNow
+        ? (dark ? NoellyneColors.glowSoft : NoellyneColors.liveInk)
+        : scheme.onSurfaceVariant;
+    final bg = isLiveNow
+        ? (dark
+            ? NoellyneColors.live.withValues(alpha: .18)
+            : NoellyneColors.liveBg)
+        : (dark ? NoellyneColors.innerDark : NoellyneColors.innerLight);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(9999),
+        border: Border.all(
+          color: isLiveNow
+              ? NoellyneColors.live.withValues(alpha: .35)
+              : (dark
+                  ? NoellyneColors.glassBorderDark
+                  : NoellyneColors.glassBorderLight),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isLiveNow
+                ? Icons.sensors_rounded
+                : Icons.hourglass_top_rounded,
+            size: 12,
+            color: fg,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              color: fg,
+            ),
           ),
         ],
       ),

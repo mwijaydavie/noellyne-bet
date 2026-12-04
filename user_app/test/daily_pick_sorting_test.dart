@@ -134,4 +134,55 @@ void main() {
     // Never forces a combo from low-confidence picks.
     expect(DailyBankerSlip.build([weak]), isNull);
   });
+
+  test('started published picks get Inaendelea / Inasubiri matokeo and leave active betting board', () {
+    final livePick = DailyPick(
+      id: 'p1',
+      match: 'Team Live vs Away',
+      league: 'EPL',
+      pick: 'Team Live Win (1)',
+      odds: 1.40,
+      confidence: 85,
+      tier: 'STRONG',
+      tags: const ['sure2+', 'strong'],
+      status: 'published',
+      kickoffTime: now.subtract(const Duration(minutes: 90)),
+    );
+    final awaitingPick = DailyPick(
+      id: 'p2',
+      match: 'Team Old vs Away',
+      league: 'NBA',
+      sport: 'basketball',
+      pick: 'Team Old ML (Win)',
+      odds: 1.45,
+      confidence: 84,
+      tier: 'STRONG',
+      tags: const ['sure2+', 'strong'],
+      status: 'published',
+      kickoffTime: now.subtract(const Duration(hours: 3)),
+    );
+    final upcomingPick = DailyPick(
+      id: 'p3',
+      match: 'Team Next vs Away',
+      league: 'La Liga',
+      pick: 'DC 1X',
+      odds: 1.35,
+      confidence: 84,
+      tier: 'STRONG',
+      tags: const ['sure2+', 'strong'],
+      status: 'published',
+      kickoffTime: now.add(const Duration(hours: 2)),
+    );
+
+    expect(livePick.isPublishedStarted(now: now), isTrue);
+    expect(livePick.pendingStatusBadge(now: now), 'Inaendelea');
+    expect(awaitingPick.isPublishedStarted(now: now), isTrue);
+    expect(awaitingPick.pendingStatusBadge(now: now), 'Inasubiri matokeo');
+    expect(upcomingPick.isPublishedStarted(now: now), isFalse);
+    expect(upcomingPick.pendingStatusBadge(now: now), isNull);
+    expect(sureWin.pendingStatusBadge(now: now), isNull);
+
+    // Banker slip must exclude started published picks even if Sure 2+.
+    expect(DailyBankerSlip.build([livePick, awaitingPick, upcomingPick], now: now), isNull);
+  });
 }

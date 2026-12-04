@@ -209,8 +209,12 @@ class DailyPicksRepository {
 
   Future<List<DailyPick>> fetch({int limit = 40, bool force = false}) async {
     final board = await fetchBoard(limit: limit, force: force);
-    if (board.published.isNotEmpty) {
-      return board.published.take(limit).toList(growable: false);
+    final now = DateTime.now();
+    final openPicks = board.published
+        .where((p) => !p.isPublishedStarted(now: now))
+        .toList(growable: false);
+    if (openPicks.isNotEmpty) {
+      return openPicks.take(limit).toList(growable: false);
     }
     return _enableDemo ? _demo : const [];
   }
