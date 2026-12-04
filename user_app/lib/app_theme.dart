@@ -1,5 +1,3 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -271,27 +269,44 @@ class NoellyneBackground extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned(
-          top: -120,
-          right: -80,
-          child: _GlowOrb(
-            size: 320,
-            color: (dark ? NoellyneColors.glowDark : NoellyneColors.glowSoft)
-                .withValues(alpha: dark ? .18 : .45),
-          ),
-        ),
-        Positioned(
-          bottom: -140,
-          left: -100,
-          child: _GlowOrb(
-            size: 360,
-            color: (dark ? NoellyneColors.glowDark : NoellyneColors.glowDeep)
-                .withValues(alpha: dark ? .18 : .30),
-          ),
-        ),
-        // Whisper-subtle static film grain texture (zero per-frame GPU cost).
+        // Isolate static ambient orbs + grain from foreground scrolls/animations
+        // so Skia/Vulkan never repaints the backdrop on every vsync tick.
         Positioned.fill(
-          child: FilmGrainOverlay(opacity: dark ? 0.028 : 0.022),
+          child: RepaintBoundary(
+            child: IgnorePointer(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned(
+                    top: -190,
+                    right: -150,
+                    child: _GlowOrb(
+                      size: 460,
+                      color: (dark
+                              ? NoellyneColors.glowDark
+                              : NoellyneColors.glowSoft)
+                          .withValues(alpha: dark ? .18 : .45),
+                    ),
+                  ),
+                  Positioned(
+                    bottom: -220,
+                    left: -180,
+                    child: _GlowOrb(
+                      size: 520,
+                      color: (dark
+                              ? NoellyneColors.glowDark
+                              : NoellyneColors.glowDeep)
+                          .withValues(alpha: dark ? .18 : .30),
+                    ),
+                  ),
+                  // Whisper-subtle static film grain texture (zero per-frame GPU cost).
+                  Positioned.fill(
+                    child: FilmGrainOverlay(opacity: dark ? 0.028 : 0.022),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
         child,
       ],
@@ -307,12 +322,21 @@ class _GlowOrb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ImageFiltered(
-      imageFilter: ImageFilter.blur(sigmaX: 70, sigmaY: 70),
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+    return SizedBox(
+      width: size,
+      height: size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(
+            colors: [
+              color,
+              color.withValues(alpha: color.a * 0.42),
+              color.withValues(alpha: 0),
+            ],
+            stops: const [0.0, 0.48, 1.0],
+          ),
+        ),
       ),
     );
   }

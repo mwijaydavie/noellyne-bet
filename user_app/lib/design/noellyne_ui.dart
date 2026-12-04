@@ -229,11 +229,15 @@ class GlassBlur extends StatelessWidget {
               ]
             : null,
       ),
-      child: ClipRRect(
-        borderRadius: radiusGeo,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-          child: DecoratedBox(
+      child: RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: radiusGeo,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: sigma.clamp(0.0, 12.0),
+              sigmaY: sigma.clamp(0.0, 12.0),
+            ),
+            child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: radiusGeo,
               color: dark ? NoellyneColors.glassDark : NoellyneColors.glassLight,
@@ -248,6 +252,7 @@ class GlassBlur extends StatelessWidget {
             child: Padding(padding: padding, child: child),
           ),
         ),
+      ),
       ),
     );
   }
@@ -484,16 +489,18 @@ class _PulsingBadgeState extends State<_PulsingBadge>
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          FadeTransition(
-            opacity: widget.pulse
-                ? Tween<double>(begin: 1, end: .35).animate(_c)
-                : const AlwaysStoppedAnimation(1),
-            child: Container(
-              width: 6,
-              height: 6,
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                shape: BoxShape.circle,
+          RepaintBoundary(
+            child: FadeTransition(
+              opacity: widget.pulse
+                  ? Tween<double>(begin: 1, end: .35).animate(_c)
+                  : const AlwaysStoppedAnimation(1),
+              child: Container(
+                width: 6,
+                height: 6,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                ),
               ),
             ),
           ),
