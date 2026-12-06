@@ -86,12 +86,20 @@ class AiReply {
     this.actions = const [],
     this.quota,
     this.quotaReached = false,
+    this.provider,
+    this.model,
+    this.webSearchUsed = false,
+    this.espnHits = 0,
   });
 
   final String text;
   final List<AiAction> actions;
   final AiQuota? quota;
   final bool quotaReached;
+  final String? provider;
+  final String? model;
+  final bool webSearchUsed;
+  final int espnHits;
 }
 
 /// One chat turn.
@@ -101,17 +109,29 @@ class AiMessage {
     required this.fromUser,
     this.pending = false,
     this.actions = const [],
+    this.provider,
+    this.model,
+    this.webSearchUsed = false,
+    this.espnHits = 0,
   });
 
   final String text;
   final bool fromUser;
   bool pending;
   final List<AiAction> actions;
+  final String? provider;
+  final String? model;
+  final bool webSearchUsed;
+  final int espnHits;
 
   Map<String, dynamic> toJson() => {
         'text': text,
         'fromUser': fromUser,
         'actions': actions.map((a) => a.toJson()).toList(growable: false),
+        if (provider != null && provider!.isNotEmpty) 'provider': provider,
+        if (model != null && model!.isNotEmpty) 'model': model,
+        if (webSearchUsed) 'webSearchUsed': true,
+        if (espnHits > 0) 'espnHits': espnHits,
       };
 
   factory AiMessage.fromJson(Map<String, dynamic> json) {
@@ -127,6 +147,10 @@ class AiMessage {
       '${json['text'] ?? ''}',
       fromUser: json['fromUser'] == true,
       actions: acts,
+      provider: json['provider']?.toString().trim(),
+      model: json['model']?.toString().trim(),
+      webSearchUsed: json['webSearchUsed'] == true,
+      espnHits: json['espnHits'] is num ? (json['espnHits'] as num).toInt() : 0,
     );
   }
 }
@@ -563,11 +587,25 @@ class NoellyneAiService {
         );
       }
 
+      final provider = map['provider']?.toString().trim();
+      final model = map['model']?.toString().trim();
+      final grounding = map['grounding'] is Map
+          ? Map<String, dynamic>.from(map['grounding'] as Map)
+          : null;
+      final webSearchUsed = grounding?['googleSearchUsed'] == true;
+      final espnHits = grounding?['espnHits'] is num
+          ? (grounding!['espnHits'] as num).toInt()
+          : 0;
+
       return AiReply(
         text: text,
         actions: actions,
         quota: parsedQuota,
         quotaReached: map['quotaReached'] == true,
+        provider: provider,
+        model: model,
+        webSearchUsed: webSearchUsed,
+        espnHits: espnHits,
       );
     } catch (_) {
       final trimmed = body.trim();

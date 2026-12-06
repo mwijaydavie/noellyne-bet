@@ -229,6 +229,10 @@ class _AiChatPageState extends State<AiChatPage> {
           reply.text,
           fromUser: false,
           actions: reply.actions,
+          provider: reply.provider,
+          model: reply.model,
+          webSearchUsed: reply.webSearchUsed,
+          espnHits: reply.espnHits,
         ),
       );
       _sending = false;
@@ -688,6 +692,46 @@ class _Bubble extends StatelessWidget {
                 ),
               ),
             ),
+            if (!mine && !typing && (message.model?.isNotEmpty ?? false)) ...[
+              const SizedBox(height: 5),
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      message.webSearchUsed
+                          ? Icons.public_rounded
+                          : Icons.memory_rounded,
+                      size: 11.5,
+                      color: message.webSearchUsed
+                          ? NoellyneColors.winDark
+                          : scheme.onSurfaceVariant.withValues(alpha: .72),
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        [
+                          if (message.provider?.isNotEmpty ?? false)
+                            '${message.provider} · ${message.model}'
+                          else
+                            message.model!,
+                          if (message.webSearchUsed) 'Web Search',
+                          if (message.espnHits > 0) 'Live ESPN',
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurfaceVariant.withValues(alpha: .78),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (!mine && !typing && message.actions.isNotEmpty) ...[
               const SizedBox(height: 8),
               Wrap(
