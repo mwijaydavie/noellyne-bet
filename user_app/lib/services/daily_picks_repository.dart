@@ -157,7 +157,7 @@ class DailyPicksRepository {
 
   Future<DailyPicksBoard> _fetchBoardLive({required int limit}) async {
     try {
-      final settledLimit = limit < 100 ? 100 : limit;
+      final settledLimit = limit < 500 ? 500 : limit;
       final results = await _withRetry(
         () => Future.wait<List<DailyPick>>([
           _query(status: 'published', order: 'kickoff_time.asc', limit: limit),
